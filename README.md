@@ -100,7 +100,7 @@ python cli.py lecture.mp4 -o ../outputs --whisper-model small --correct 804=8.04
     --initial-prompt "Welcome to 8.04, Quantum Physics I"   # model, transcript fixes, optional Whisper hint
 ```
 
-Tests (`cd backend && pytest`): 48 tests, pipeline stages mocked — no ffmpeg, Whisper, network or API key needed.
+Tests (`cd backend && pytest`): 76 tests, including one per attack in `tests/test_security.py`. Pipeline stages are mocked, so no Whisper, network or API key is needed (the disguised-file tests use ffmpeg and are skipped without it).
 
 ## Live demo
 
@@ -153,9 +153,12 @@ Notes schema (`backend/app/pipeline/schema.py`):
 | `WHISPER_INITIAL_PROMPT` | unset | vocabulary hint passed to Whisper for every lecture (the CLI's `--initial-prompt` overrides it). Measured to hurt `base` accuracy; see [Measured](#measured) |
 | `JWT_SECRET` | auto-generated into `DATA_DIR/.jwt_secret` | **set this in production** |
 | `TOKEN_TTL_HOURS` | `336` | sign-in lifetime |
-| `ALLOW_SIGNUP` | `true` | set `false` to close registration |
+| `ALLOW_SIGNUP` | `first` | `first` closes sign-ups once one account exists; `true` lets anyone join; `false` closes them |
+| `TRUSTED_PROXY_HOPS` | `0` | reverse proxies in front of the app, so per-IP limits see real client addresses |
 | `RETENTION_DAYS` | `30` | delete lectures older than this (`0` = never) |
 | `MAX_ACTIVE_JOBS_PER_USER` | `3` | in-flight lectures per account |
+| `MAX_JOBS_PER_DAY` / `MAX_JOBS_PER_DAY_TOTAL` | `20` / `50` | new lectures per day, per account / whole server |
+| `MAX_QUESTIONS_PER_DAY_TOTAL` | `500` | "Ask the lecture" questions per day, whole server |
 | `MAX_UPLOAD_MB` | `500` | caps uploads and link downloads |
 | `CORS_ORIGINS` | `http://localhost:3000,http://localhost:5173` | frontend origins |
 | `DATA_DIR` | `backend/data` | uploads, outputs, `jobs.db`, JWT secret |

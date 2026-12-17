@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from sqlalchemy import func, select
 
 from . import auth, config, jobs
 from .db import ACTIVE, TERMINAL, Job, JobStatus, User, get_session, init_db
+from .guard import BodyGuard
 from .pipeline import AskTurn, DownloadError, NotesOutput, Transcript, answer_question, notes_to_anki, notes_to_markdown, validate_url
 from .pipeline.audio import SUPPORTED_EXTENSIONS
 from .pipeline.download import youtube_id
@@ -34,6 +36,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Lecture to Notes", version="2.0.0", lifespan=lifespan)
+app.add_middleware(BodyGuard)  # added before CORS so its rejections still carry CORS headers
 app.add_middleware(
     CORSMiddleware,
     allow_origins=config.CORS_ORIGINS,
@@ -81,6 +84,26 @@ def _require_capacity(user: User) -> None:
         )
 
 
+_create_lock = threading.Lock()
+SERVER_LIMIT = "This server has reached its daily limit. Try again tomorrow."
+
+
+def _create_job(user: User, **fields) -> str:
+    """Check the limits and insert as one step, so a burst of parallel requests can't all pass the check first."""
+    with _create_lock:
+        _require_capacity(user)
+        auth.throttle_key(
+            f"jobs:{user.id}", config.MAX_JOBS_PER_DAY, window=86400,
+            detail=f"Daily limit of {config.MAX_JOBS_PER_DAY} lectures reached. Try again tomorrow.",
+        )
+        auth.throttle_key("jobs-total", config.MAX_JOBS_PER_DAY_TOTAL, window=86400, detail=SERVER_LIMIT)
+        with get_session() as s:
+            job = Job(user_id=user.id, **fields)
+            s.add(job)
+            s.commit()
+            return job.id
+
+
 def _load_notes(job_id: str) -> NotesOutput:
     path = jobs.notes_path(job_id)
     if not path.exists():
@@ -109,26 +132,29 @@ def _job_payload(job: Job) -> dict:
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "whisper_model": config.WHISPER_MODEL, "signup_open": config.ALLOW_SIGNUP}
+    return {"status": "ok", "whisper_model": config.WHISPER_MODEL, "signup_open": auth.signup_open()}
 
 
 class Credentials(BaseModel):
     email: str = Field(max_length=255)
     password: str = Field(max_length=256)
+    device_token: str | None = Field(default=None, max_length=1024)
+
+
+def _session(user: User) -> dict:
+    return {"token": auth.create_token(user.id), "device_token": auth.create_device_token(user.id), "user": user.to_dict()}
 
 
 @app.post("/auth/signup", status_code=201)
 def signup(body: Credentials, request: Request):
     auth.throttle(request, "signup")
-    user = auth.signup(body.email, body.password)
-    return {"token": auth.create_token(user.id), "user": user.to_dict()}
+    return _session(auth.signup(body.email, body.password))
 
 
 @app.post("/auth/login")
 def login(body: Credentials, request: Request):
-    auth.throttle(request, "login")
-    user = auth.login(body.email, body.password)
-    return {"token": auth.create_token(user.id), "user": user.to_dict()}
+    auth.throttle_login(request, body.email, body.device_token)
+    return _session(auth.login(body.email, body.password))
 
 
 @app.get("/auth/me")
@@ -147,13 +173,7 @@ async def upload(file: UploadFile, user: User = CurrentUser):
             status_code=415,
             detail=f"Unsupported file type '{ext or 'none'}'. Supported: {', '.join(sorted(SUPPORTED_EXTENSIONS))}",
         )
-    _require_capacity(user)
-
-    with get_session() as s:
-        job = Job(filename=filename, user_id=user.id)
-        s.add(job)
-        s.commit()
-        job_id = job.id
+    job_id = _create_job(user, filename=filename)
 
     dest = jobs.upload_path(job_id, filename)
     limit = config.MAX_UPLOAD_MB * 1024 * 1024
@@ -198,13 +218,7 @@ def upload_url(body: UrlUpload, user: User = CurrentUser):
         url = validate_url(body.url)
     except DownloadError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    _require_capacity(user)
-
-    with get_session() as s:
-        job = Job(filename=url[:255], source_url=url, user_id=user.id)  # filename becomes the media title once downloaded
-        s.add(job)
-        s.commit()
-        job_id = job.id
+    job_id = _create_job(user, filename=url[:255], source_url=url)  # filename becomes the media title once downloaded
 
     jobs.enqueue(job_id)
     with get_session() as s:
@@ -296,10 +310,11 @@ class AskBody(BaseModel):
 
 
 @app.post("/ask/{job_id}")
-def ask(job_id: str, body: AskBody, request: Request, user: User = CurrentUser):
-    auth.throttle(request, f"ask:{user.id}", limit=40)
+def ask(job_id: str, body: AskBody, user: User = CurrentUser):
+    auth.throttle_key(f"ask:{user.id}", limit=40)
     job = _get_job(job_id, user)
     _require_done(job)
+    auth.throttle_key("ask-total", config.MAX_QUESTIONS_PER_DAY_TOTAL, window=86400, detail=SERVER_LIMIT)
     try:
         result = answer_question(_load_transcript(job_id), job.topic or job.filename, body.question, body.history)
     except LLMError as e:

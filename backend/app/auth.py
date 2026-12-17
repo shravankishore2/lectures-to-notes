@@ -10,6 +10,7 @@ import hmac
 import os
 import re
 import secrets
+import threading
 import time
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
@@ -24,6 +25,7 @@ from .db import Job, User, get_session
 
 ALGORITHM = "HS256"
 MEDIA_TOKEN_TTL = timedelta(hours=6)
+DEVICE_TOKEN_TTL = timedelta(days=180)
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 MIN_PASSWORD = 8
 
@@ -80,6 +82,35 @@ def create_media_token(user_id: str, job_id: str) -> str:
     return jwt.encode(payload, _secret(), algorithm=ALGORITHM)
 
 
+def create_device_token(user_id: str) -> str:
+    """Proof that this browser has signed in to this account before. It grants nothing except its own guess allowance."""
+    now = datetime.now(timezone.utc)
+    payload = {"sub": user_id, "typ": "device", "jti": secrets.token_urlsafe(12), "iat": now, "exp": now + DEVICE_TOKEN_TTL}
+    return jwt.encode(payload, _secret(), algorithm=ALGORITHM)
+
+
+def _known_device(token: str | None, email: str) -> str | None:
+    if not token:
+        return None
+    try:
+        data = _decode(token, "device")
+    except HTTPException:
+        return None
+    with get_session() as s:
+        user = s.get(User, data.get("sub"))
+    return data.get("jti") if user and user.email == email else None
+
+
+def throttle_login(request: Request, email: str, device_token: str | None) -> None:
+    """Limit guesses per account, without letting a stranger's wrong guesses lock the owner out of their own browser."""
+    email = email.strip().lower()
+    if device := _known_device(device_token, email):
+        throttle_key(f"login-device:{device}", MAX_ATTEMPTS)
+        return
+    throttle(request, "login")
+    throttle_key(f"login-account:{email}", MAX_ATTEMPTS_PER_ACCOUNT)
+
+
 def _decode(token: str, typ: str) -> dict:
     try:
         data = jwt.decode(token, _secret(), algorithms=[ALGORITHM])
@@ -97,6 +128,14 @@ def verify_media_token(token: str, job_id: str) -> str:
     if data.get("job") != job_id:
         raise HTTPException(status_code=403, detail="Token is not valid for this lecture")
     return data["sub"]
+
+
+def check_bearer(header: str | None) -> None:
+    """Cheap signature/expiry check for use before the body is read; routes still go through current_user."""
+    scheme, _, token = (header or "").partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        raise HTTPException(status_code=401, detail="Sign in to continue")
+    _decode(token.strip(), "access")
 
 
 # ---------------------------------------------------------------- dependencies
@@ -121,8 +160,23 @@ def normalise_email(email: str) -> str:
     return email
 
 
+_signup_lock = threading.Lock()
+
+
+def signup_open() -> bool:
+    if config.ALLOW_SIGNUP == "first":
+        with get_session() as s:
+            return s.scalar(select(func.count()).select_from(User)) == 0
+    return config.ALLOW_SIGNUP in ("1", "true", "yes")
+
+
 def signup(email: str, password: str) -> User:
-    if not config.ALLOW_SIGNUP:
+    with _signup_lock:  # two simultaneous requests must not both be "first"
+        return _signup(email, password)
+
+
+def _signup(email: str, password: str) -> User:
+    if not signup_open():
         raise HTTPException(status_code=403, detail="Sign-ups are closed on this server")
     email = normalise_email(email)
     if len(password or "") < MIN_PASSWORD:
@@ -160,15 +214,31 @@ def login(email: str, password: str) -> User:
 _attempts: dict[str, deque] = defaultdict(deque)
 WINDOW_SECONDS = 600
 MAX_ATTEMPTS = 10
+MAX_ATTEMPTS_PER_ACCOUNT = 20  # across all IPs, so switching IP doesn't buy more guesses
+_throttle_lock = threading.Lock()
+
+
+def client_ip(request: Request) -> str:
+    if config.TRUSTED_PROXY_HOPS > 0:
+        # Each proxy appends the address it saw, so only the last N entries are trustworthy; the rest is client-supplied.
+        hops = [h.strip() for h in ",".join(request.headers.getlist("x-forwarded-for")).split(",") if h.strip()]
+        if len(hops) >= config.TRUSTED_PROXY_HOPS:
+            return hops[-config.TRUSTED_PROXY_HOPS]
+    return request.client.host if request.client else "?"
 
 
 def throttle(request: Request, bucket: str, limit: int = MAX_ATTEMPTS):
     """In-memory sliding window per client IP. Good enough for one process; use a shared store if you scale out."""
-    key = f"{bucket}:{request.client.host if request.client else '?'}"
+    throttle_key(f"{bucket}:{client_ip(request)}", limit)
+
+
+def throttle_key(key: str, limit: int, window: int = WINDOW_SECONDS, detail: str = "Too many attempts. Try again in a few minutes."):
+    """Same window, but for a key the client can't change by switching IP (an account, a user id)."""
     now = time.monotonic()
-    q = _attempts[key]
-    while q and now - q[0] > WINDOW_SECONDS:
-        q.popleft()
-    if len(q) >= limit:
-        raise HTTPException(status_code=429, detail="Too many attempts. Try again in a few minutes.")
-    q.append(now)
+    with _throttle_lock:
+        q = _attempts[key]
+        while q and now - q[0] > window:
+            q.popleft()
+        if len(q) >= limit:
+            raise HTTPException(status_code=429, detail=detail)
+        q.append(now)

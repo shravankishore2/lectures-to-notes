@@ -33,6 +33,7 @@ def app_client(tmp_path, monkeypatch, sample_notes, gate):
     """Unauthenticated FastAPI test client with a temp data dir and the slow pipeline stages replaced by fakes."""
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.delenv("JWT_SECRET", raising=False)
+    monkeypatch.setenv("ALLOW_SIGNUP", "true")  # tests need a second account
     for m in [k for k in sys.modules if k == "app" or k.startswith("app.")]:
         del sys.modules[m]
 

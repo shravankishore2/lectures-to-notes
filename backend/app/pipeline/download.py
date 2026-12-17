@@ -1,8 +1,11 @@
 """Fetch a lecture from a URL (YouTube, most video/lecture sites, or a direct media link) via yt-dlp."""
 
+import http.client
 import ipaddress
 import logging
 import socket
+import ssl
+import time
 from collections.abc import Callable
 from pathlib import Path
 import urllib.parse
@@ -12,6 +15,8 @@ log = logging.getLogger(__name__)
 
 MAX_TITLE_LEN = 120
 MAX_REDIRECTS = 5
+CONNECT_TIMEOUT = 20
+MAX_DOWNLOAD_SECONDS = 30 * 60  # a server that drips bytes would otherwise hold the only worker forever
 MEDIA_EXTENSIONS = (".mp4", ".mp3", ".m4a", ".wav", ".webm", ".mov", ".mkv", ".ogg", ".opus", ".flac", ".aac")
 
 
@@ -42,7 +47,8 @@ def validate_url(url: str, resolve: bool = True) -> str:
     return url
 
 
-def _require_public_host(host: str):
+def _require_public_host(host: str) -> str:
+    """Raise unless every address is public; returns one of them, so the caller can connect to exactly what was checked."""
     try:
         infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
     except (socket.gaierror, UnicodeError) as e:
@@ -53,6 +59,7 @@ def _require_public_host(host: str):
             ip = ip.ipv4_mapped
         if not ip.is_global or ip.is_multicast:
             raise DownloadError("That link points to a private or local address, which isn't allowed")
+    return infos[0][4][0]
 
 
 def download_media(
@@ -71,9 +78,8 @@ def download_media(
     dest_stem.parent.mkdir(parents=True, exist_ok=True)
 
     url = validate_url(url)  # re-check at download time: DNS may have changed since the job was queued
-    direct = is_direct_media(url)
-    if direct:
-        url = resolve_redirects(url)
+    if is_direct_media(url):
+        return _download_direct(url, dest_stem, max_mb, report)
 
     def hook(d):
         if d.get("status") == "downloading":
@@ -91,8 +97,8 @@ def download_media(
         "progress_hooks": [hook],
         "restrictfilenames": True,
         # Only known-site extractors (YouTube, Vimeo, ...). The generic extractor fetches arbitrary pages and
-        # follows redirects, which would bypass validate_url; direct media links get their redirects checked above.
-        "allowed_extractors": ["generic"] if direct else ["default", "-generic"],
+        # follows redirects, which would bypass validate_url; direct media links go through _download_direct.
+        "allowed_extractors": ["default", "-generic"],
     }
     if max_mb:
         opts["max_filesize"] = max_mb * 1024 * 1024
@@ -119,30 +125,80 @@ def is_direct_media(url: str) -> bool:
     return urlparse(url).path.lower().endswith(MEDIA_EXTENSIONS)
 
 
-def resolve_redirects(url: str) -> str:
-    """Follow redirects by hand, validating every hop, so a public link can't bounce us to an internal address."""
-    import urllib.error
-    import urllib.request
+def _open_pinned(url: str) -> tuple[http.client.HTTPConnection, http.client.HTTPResponse]:
+    """GET one URL without following redirects, connected to the very address that passed the public-IP check.
 
-    class NoRedirect(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self, *args, **kwargs):
-            return None
+    Checking a hostname and then letting an HTTP library resolve it again leaves a gap: the second lookup
+    can return an internal address (DNS rebinding).
+    """
+    validate_url(url, resolve=False)
+    parsed = urlparse(url)
+    ip = _require_public_host(parsed.hostname)
+    https = parsed.scheme == "https"
+    port = parsed.port or (443 if https else 80)
+    sock = socket.create_connection((ip, port), timeout=CONNECT_TIMEOUT)
+    try:
+        if https:
+            sock = ssl.create_default_context().wrap_socket(sock, server_hostname=parsed.hostname)
+        conn = http.client.HTTPConnection(parsed.hostname, port, timeout=CONNECT_TIMEOUT)
+        conn.sock = sock  # already connected (and TLS-wrapped); http.client only speaks HTTP over it
+        conn.auto_open = 0  # never reconnect by name
+        target = urllib.parse.quote(parsed.path or "/", safe="/%:@!$&'()*+,;=~") + (
+            "?" + urllib.parse.quote(parsed.query, safe="/%:@!$&'()*+,;=~?") if parsed.query else ""
+        )
+        host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+        conn.request("GET", target, headers={"Host": host, "User-Agent": "Mozilla/5.0 lecture-to-notes", "Accept-Encoding": "identity"})
+        return conn, conn.getresponse()
+    except BaseException:
+        sock.close()
+        raise
 
-    opener = urllib.request.build_opener(NoRedirect)
-    for _ in range(MAX_REDIRECTS + 1):
-        validate_url(url)
-        req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "Mozilla/5.0 lecture-to-notes"})
-        try:
-            with opener.open(req, timeout=15):
-                return url
-        except urllib.error.HTTPError as e:
-            location = e.headers.get("Location") if 300 <= e.code < 400 else None
-            if not location:
-                return url  # not a redirect (or HEAD unsupported) — let yt-dlp report any real error
-            url = urllib.parse.urljoin(url, location)
-        except urllib.error.URLError as e:
-            raise DownloadError(f"Couldn't reach that link: {e.reason}") from e
-    raise DownloadError("Too many redirects")
+
+def _download_direct(url: str, dest_stem: Path, max_mb: int | None, report: Callable[[str], None]) -> tuple[Path, str]:
+    """Download a direct media link. Every redirect hop is validated on the real GET, not on an earlier HEAD."""
+    name = Path(urllib.parse.unquote(urlparse(url).path))
+    path = Path(f"{dest_stem}{name.suffix.lower()}")
+    limit = max_mb * 1024 * 1024 if max_mb else None
+    deadline = time.monotonic() + MAX_DOWNLOAD_SECONDS
+    try:
+        for _ in range(MAX_REDIRECTS + 1):
+            conn, res = _open_pinned(url)
+            try:
+                if res.status in (301, 302, 303, 307, 308) and res.headers.get("Location"):
+                    url = urllib.parse.urljoin(url, res.headers["Location"])
+                    continue
+                if res.status != 200:
+                    raise DownloadError(f"That link returned an error ({res.status})")
+                total = res.length  # None when the server doesn't say
+                if limit and total and total > limit:
+                    raise DownloadError(f"Download exceeds the {max_mb} MB limit")
+                done, last = 0, 0.0
+                with path.open("wb") as f:
+                    while chunk := res.read(256 * 1024):
+                        done += len(chunk)
+                        if limit and done > limit:
+                            raise DownloadError(f"Download exceeds the {max_mb} MB limit")
+                        now = time.monotonic()
+                        if now > deadline:
+                            raise DownloadError("Download took too long")
+                        f.write(chunk)
+                        if now - last > 1:
+                            report(format_progress({"downloaded_bytes": done, "total_bytes": total}))
+                            last = now
+                if not done or (total and done < total):
+                    raise DownloadError("The download was cut short. Try again.")
+                report("Download complete")
+                return path, f"{(name.stem or 'lecture')[:MAX_TITLE_LEN]}{path.suffix}"
+            finally:
+                conn.close()
+        raise DownloadError("Too many redirects")
+    except (OSError, http.client.HTTPException) as e:
+        path.unlink(missing_ok=True)
+        log.warning("direct download failed: %s", e)
+        raise DownloadError("Couldn't download from that link") from e
+    except BaseException:  # over the limit, cancelled, ...
+        path.unlink(missing_ok=True)
+        raise
 
 
 def format_progress(d: dict) -> str:

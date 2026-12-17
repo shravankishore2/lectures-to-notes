@@ -18,7 +18,7 @@ The Python venv lives at the repo root (`.venv/`, Homebrew Python 3.13), shared 
 # backend (run from backend/)
 ../.venv/bin/python -m pip install -r requirements-dev.txt
 ../.venv/bin/python -m uvicorn app.main:app --reload --port 8000
-../.venv/bin/python -m pytest                 # 48 tests, ~3 s, no ffmpeg/Whisper/yt-dlp network/API key needed
+../.venv/bin/python -m pytest                 # 76 tests, ~12 s (file-disguise tests use ffmpeg, skipped without it); no Whisper/yt-dlp network/API key needed
 ../.venv/bin/python -m pytest tests/test_api.py::test_full_flow_and_cleanup   # single test
 
 # pipeline without the server (from backend/)
@@ -36,7 +36,7 @@ npm run build                   # verifies the bundle compiles; no JS tests exis
 ## Architecture
 
 **Pipeline** (`backend/app/pipeline/`) — pure functions, no FastAPI imports, so the CLI and the worker share them:
-- `download.py` — yt-dlp, audio-only, size-capped. **SSRF guard**: `validate_url` (http(s), ports 80/443, no userinfo, host must resolve to global IPs) runs at submit *and* again at download; yt-dlp is restricted to `allowed_extractors=["default","-generic"]` except for direct media links (`is_direct_media`), whose redirects are followed by hand with every hop validated (`resolve_redirects`). Don't re-enable the generic extractor for arbitrary pages.
+- `download.py` — yt-dlp, audio-only, size-capped. **SSRF guard**: `validate_url` (http(s), ports 80/443, no userinfo, host must resolve to global IPs) runs at submit *and* again at download; yt-dlp is restricted to `allowed_extractors=["default","-generic"]` and direct media links (`is_direct_media`) never reach it: `_download_direct` streams them itself, validating every redirect on the real GET and connecting to the exact IP that was checked (no second DNS lookup). Don't re-enable the generic extractor for arbitrary pages.
 - `audio.py` — `extract_audio` (16 kHz WAV for Whisper), `compress_audio` (48 kbps AAC `audio.m4a` kept for playback).
 - `transcribe.py` — Whisper, model cached; files longer than ~15 min are cut into 10-min pieces (`PIECE_SECONDS`) with offsets re-applied; `on_progress` is called between pieces and may raise (that's how cancel interrupts transcription).
 - `chunking.py` — `chunk_lines` groups `Transcript.marked_lines()` ("[m:ss] text") without splitting lines, ~2250 words with overlap.
@@ -47,7 +47,8 @@ npm run build                   # verifies the bundle compiles; no JS tests exis
 - `export.py` — Markdown and Anki (tab-separated with `#separator/#html/#columns/#deck` headers, HTML-escaped).
 
 **API + worker** (`backend/app/`):
-- `auth.py` — scrypt password hashes, HS256 JWT (`typ: access`), plus job-scoped `typ: media` tokens for `/media/{id}?token=` because `<audio src>` can't send headers. Secret from `JWT_SECRET` or generated once into `DATA_DIR/.jwt_secret`. In-memory per-IP throttle for login/signup/ask. **The first account to sign up claims all jobs with `user_id IS NULL`** (pre-auth data).
+- `auth.py` — scrypt password hashes, HS256 JWT (`typ: access`), plus job-scoped `typ: media` tokens for `/media/{id}?token=` because `<audio src>` can't send headers. Secret from `JWT_SECRET` or generated once into `DATA_DIR/.jwt_secret`. In-memory throttles (reset on restart): per IP and per account for login, per user and server-wide for jobs/ask. A `typ: device` token returned at sign-in gives a known browser its own login allowance, so strangers can't lock the owner out. `ALLOW_SIGNUP=first` (default) closes sign-ups after one account. **The first account to sign up claims all jobs with `user_id IS NULL`** (pre-auth data).
+- `guard.py` — ASGI middleware that checks the token on `/upload` and caps body sizes *before* FastAPI parses (and spools) the body. New jobs must go through `main._create_job`, which holds a lock across the limit checks and the insert. ffmpeg on user files must keep `SAFE_INPUT` (`audio.py`): content-sniffed playlists can otherwise open other files.
 - `main.py` — every job route depends on `current_user` and goes through `_get_job(job_id, user)`, which 404s for other users' jobs. Keep that pattern for new routes. `_require_capacity` caps active jobs per user.
 - `jobs.py` — `ThreadPoolExecutor(max_workers=1)`. Cancel = `cancel_requested` flag checked by `_checkpoint()` between stages and inside every progress callback; queued jobs are cancelled immediately. A deleted row also counts as cancelled, and the worker removes its files. **Disk policy**: the source upload is deleted right after audio extraction, the WAV after transcription; kept per lecture: `transcript.json`, `notes.json`, and `audio.m4a` (not for YouTube, which is played via embed). `sweep_expired()` runs hourly: deletes lectures older than `RETENTION_DAYS`, orphan dirs, and any upload whose job isn't mid-download/transcription.
 - `db.py` — `User`, `Job` (`user_id`, `cancel_requested`, `has_audio`). `_migrate()` adds new `jobs` columns to existing SQLite files. `iso()` stamps naive SQLite datetimes as UTC — use it for any datetime you serialise.
