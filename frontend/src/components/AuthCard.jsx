@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { errorMessage, login, signup } from "../lib/api";
+import { useEffect, useState } from "react";
+import { errorMessage, login, signup, signupOpen } from "../lib/api";
 import { ArrowRight } from "./Icons.jsx";
 
 export default function AuthCard({ onAuthed, notice }) {
@@ -8,6 +8,11 @@ export default function AuthCard({ onAuthed, notice }) {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  const [canSignUp, setCanSignUp] = useState(true);
+
+  useEffect(() => {
+    signupOpen().then(setCanSignUp, () => {}); // server unreachable: submitting will say so
+  }, []);
 
   const submit = async (e) => {
     e.preventDefault();
@@ -43,7 +48,7 @@ export default function AuthCard({ onAuthed, notice }) {
     <div className="card-shadow overflow-hidden rounded-2xl border border-ink/10 bg-card">
       <div role="tablist" className="flex border-b border-rule">
         {tab("signin", "Sign in")}
-        {tab("signup", "Create account")}
+        {canSignUp && tab("signup", "Create account")}
       </div>
       <form onSubmit={submit} className="space-y-4 p-5 sm:p-6">
         {notice && !error && <p className="rounded-lg bg-blue-soft px-3 py-2 text-sm text-blue">{notice}</p>}
@@ -82,12 +87,12 @@ export default function AuthCard({ onAuthed, notice }) {
           {busy ? "One moment…" : mode === "signin" ? "Sign in" : "Create my account"}
           {!busy && <ArrowRight className="h-4 w-4 transition group-hover:translate-x-0.5" />}
         </button>
-        <p className="text-center text-xs text-ink-3">
+        {canSignUp && <p className="text-center text-xs text-ink-3">
           {mode === "signin" ? "New here? " : "Already have an account? "}
           <button type="button" onClick={() => setMode(mode === "signin" ? "signup" : "signin")} className="font-medium text-blue hover:underline">
             {mode === "signin" ? "Create an account" : "Sign in"}
           </button>
-        </p>
+        </p>}
       </form>
     </div>
   );

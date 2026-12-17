@@ -53,8 +53,29 @@ export function errorMessage(err) {
 
 // ---------------------------------------------------------------- auth
 
-export const signup = (email, password) => http.post("/auth/signup", { email, password }).then((r) => r.data);
-export const login = (email, password) => http.post("/auth/login", { email, password }).then((r) => r.data);
+// Survives sign-out on purpose: it marks this browser as one that has signed in before, so someone else's
+// wrong guesses can't lock it out. It can't be used to sign in.
+const DEVICE_KEY = "l2n.device";
+const readDevice = () => {
+  try {
+    return localStorage.getItem(DEVICE_KEY);
+  } catch {
+    return null;
+  }
+};
+function rememberDevice(data) {
+  try {
+    if (data.device_token) localStorage.setItem(DEVICE_KEY, data.device_token);
+  } catch {
+    /* private mode */
+  }
+  return data;
+}
+
+export const signup = (email, password) => http.post("/auth/signup", { email, password }).then((r) => rememberDevice(r.data));
+export const login = (email, password) =>
+  http.post("/auth/login", { email, password, device_token: readDevice() }).then((r) => rememberDevice(r.data));
+export const signupOpen = () => http.get("/health").then((r) => r.data.signup_open !== false);
 export const me = () => http.get("/auth/me").then((r) => r.data);
 
 // ---------------------------------------------------------------- jobs

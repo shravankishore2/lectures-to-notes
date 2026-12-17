@@ -4,27 +4,32 @@ from .schema import NotesOutput, format_clock
 
 
 def notes_to_markdown(notes: NotesOutput) -> str:
-    lines = [f"# {notes.topic}", "", "## Summary", "", notes.summary, "", "## Cornell Notes", ""]
+    lines = [f"# {_md(notes.topic)}", "", "## Summary", "", _md(notes.summary), "", "## Cornell Notes", ""]
     lines += ["| Cue | Notes |", "|---|---|"]
     for n in notes.cornell_notes:
         cue = f"{_cell(n.cue)} *({format_clock(n.start)})*" if n.start is not None else _cell(n.cue)
         lines.append(f"| {cue} | {_cell(n.note)} |")
     lines += ["", "## Practice Questions", ""]
     for i, m in enumerate(notes.mcqs, start=1):
-        lines.append(f"{i}. {m.question}")
+        lines.append(f"{i}. {_md(m.question)}")
         for j, opt in enumerate(m.options):
-            lines.append(f"   - {chr(65 + j)}. {opt}")
+            lines.append(f"   - {chr(65 + j)}. {_md(opt)}")
         lines.append("")
     lines += ["<details><summary>Answer key</summary>", ""]
     for i, m in enumerate(notes.mcqs, start=1):
         letter = chr(65 + m.options.index(m.answer)) if m.answer in m.options else "?"
-        lines.append(f"{i}. {letter} — {m.answer}")
+        lines.append(f"{i}. {letter} — {_md(m.answer)}")
     lines += ["", "</details>", ""]
     return "\n".join(lines)
 
 
+def _md(text: str) -> str:
+    """Markdown viewers may run raw HTML, and the text comes from a model reading someone's recording."""
+    return text.replace("<", "&lt;")
+
+
 def _cell(text: str) -> str:
-    return text.replace("|", "\\|").replace("\n", "<br>")
+    return _md(text).replace("|", "\\|").replace("\n", "<br>")
 
 
 def notes_to_anki(notes: NotesOutput, tag: str = "lecture-notes") -> str:
