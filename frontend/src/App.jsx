@@ -5,7 +5,6 @@ import Nav from "./components/Nav.jsx";
 import NotesView from "./components/NotesView.jsx";
 import ProcessingView from "./components/ProcessingView.jsx";
 import QuizModal from "./components/QuizModal.jsx";
-import { XIcon } from "./components/Icons.jsx";
 import {
   cancelJob,
   deleteJob,
@@ -39,11 +38,17 @@ export default function App() {
   const [quizOpen, setQuizOpen] = useState(false);
   const [history, setHistory] = useState([]);
   const pollRef = useRef(null);
+  const opened = useRef(null); // id of the lecture on screen, or on its way there: a late reply about any other is dropped
+  const deleted = useRef(new Set()); // job ids, so a list fetched before a delete finished can't bring its row back
 
-  const refreshHistory = useCallback(() => (hasToken() ? listJobs().then(setHistory).catch(() => {}) : Promise.resolve()), []);
+  const refreshHistory = useCallback(
+    () => (hasToken() ? listJobs().then((jobs) => setHistory(jobs.filter((j) => !deleted.current.has(j.job_id)))).catch(() => {}) : Promise.resolve()),
+    []
+  );
 
   const reset = useCallback(() => {
     clearInterval(pollRef.current);
+    opened.current = null;
     setJob(null);
     setNotes(null);
     setQuizOpen(false);
@@ -54,16 +59,24 @@ export default function App() {
 
   const openJob = useCallback(async (jobId) => {
     clearInterval(pollRef.current);
+    opened.current = jobId;
     setNotes(null);
     setQuizOpen(false);
     setBanner(null);
     try {
       const status = await getStatus(jobId);
+      if (opened.current !== jobId) return;
       setJob(status);
       setHash(jobId);
-      if (status.status === "done") setNotes(await getNotes(jobId));
+      if (status.status === "done") {
+        const ready = await getNotes(jobId);
+        if (opened.current !== jobId) return;
+        setNotes(ready);
+      }
       window.scrollTo({ top: 0 });
     } catch (e) {
+      if (opened.current !== jobId) return;
+      opened.current = null;
       setBanner(errorMessage(e));
       setJob(null);
       setHash(null);
@@ -76,16 +89,19 @@ export default function App() {
     pollRef.current = setInterval(async () => {
       try {
         const status = await getStatus(job.job_id);
+        const ready = status.status === "done" ? await getNotes(job.job_id) : null; // before setJob, which ends the polling: if this fails, the next poll tries again
+        if (opened.current !== job.job_id) return;
         if (status.status !== job.status || status.filename !== job.filename) refreshHistory();
         setJob(status);
-        if (status.status === "done") {
-          setNotes(await getNotes(job.job_id));
+        if (ready) {
+          setNotes(ready);
+          setBanner(null);
           refreshHistory();
         } else if (TERMINAL.has(status.status)) {
           refreshHistory();
         }
       } catch (e) {
-        setBanner(errorMessage(e));
+        if (opened.current === job.job_id) setBanner(errorMessage(e));
       }
     }, POLL_MS);
     return () => clearInterval(pollRef.current);
@@ -138,6 +154,7 @@ export default function App() {
     setBanner(null);
     try {
       const res = await promise;
+      opened.current = res.job_id;
       setJob({ ...res, stage: null, error: null });
       setHash(res.job_id);
       refreshHistory();
@@ -157,7 +174,8 @@ export default function App() {
 
   const handleCancel = async (j) => {
     try {
-      setJob(await cancelJob(j.job_id));
+      const status = await cancelJob(j.job_id);
+      if (opened.current === j.job_id) setJob(status);
       refreshHistory();
     } catch (e) {
       setBanner(errorMessage(e));
@@ -167,7 +185,9 @@ export default function App() {
   const handleDelete = async (j) => {
     try {
       await deleteJob(j.job_id);
-      if (job?.job_id === j.job_id) reset();
+      deleted.current.add(j.job_id);
+      setHistory((jobs) => jobs.filter((x) => x.job_id !== j.job_id)); // now, not after the refresh, which can be slow or fail
+      if (opened.current === j.job_id) reset();
       refreshHistory();
     } catch (e) {
       setBanner(errorMessage(e));
@@ -177,22 +197,20 @@ export default function App() {
   const showNotes = job?.status === "done" && notes;
 
   return (
-    <div className="min-h-screen">
+    <div className="flex min-h-dvh flex-col">
       <Nav onHome={reset} showNew={!!job} user={user} onSignOut={() => signOut()} />
 
       {banner && (
-        <div className="fixed inset-x-0 top-20 z-50 flex justify-center px-4 print:hidden">
-          <div className="rise card-shadow flex max-w-xl items-start gap-3 rounded-xl border border-margin/30 border-l-4 border-l-margin bg-card px-4 py-3 text-sm">
-            <p className="flex-1 text-ink-2">{banner}</p>
-            <button onClick={() => setBanner(null)} className="text-ink-3 hover:text-ink" aria-label="Dismiss">
-              <XIcon className="h-4 w-4" />
-            </button>
+        <div className="fixed inset-x-0 bottom-0 z-50 bg-ink text-white print:hidden" role="alert">
+          <div className="wrap arrive flex items-baseline justify-between gap-6 py-4">
+            <p>{banner}</p>
+            <button onClick={() => setBanner(null)} className="link shrink-0 font-semibold">Dismiss</button>
           </div>
         </div>
       )}
 
       <main>
-        {!authReady && <div className="mx-auto mt-32 h-8 w-8 animate-spin rounded-full border-2 border-rule border-t-ink" aria-label="Loading" />}
+        {!authReady && <div className="min-h-[70vh]" role="status" aria-label="Loading" />}
 
         {authReady && !job && (
           <Landing
@@ -218,10 +236,12 @@ export default function App() {
         {showNotes && <NotesView notes={notes} job={job} onQuiz={() => setQuizOpen(true)} onError={setBanner} />}
       </main>
 
-      <footer className="mx-auto max-w-6xl px-5 sm:px-8 print:hidden">
-        <div className="flex flex-wrap justify-between gap-2 border-t border-rule py-8 font-mono text-[11px] text-ink-3">
-          <span>Lecture to Notes</span>
-          <span>Whisper for transcription · Gemini for structure · FastAPI + React</span>
+      <footer className="wrap flex flex-1 flex-col text-[15px] print:hidden">
+        <div className="cornell flex-1">
+          <div className="cue hidden md:block" />
+          <p className="note py-8">
+            Transcribed by Whisper, written by Gemini. <a href="https://github.com/shravankishore2/lectures-to-notes" target="_blank" rel="noreferrer" className="link">Source code</a>
+          </p>
         </div>
       </footer>
 

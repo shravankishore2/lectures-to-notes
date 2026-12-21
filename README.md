@@ -1,6 +1,6 @@
 # Lecture to Notes
 
-![The demo gallery: three MIT OpenCourseWare lectures, each turned into a Cornell sheet, summary and quiz](docs/screenshots/gallery.jpg)
+![The demo gallery: three MIT OpenCourseWare lectures, each drawn as a line with a tick for every question, to the same time scale](docs/screenshots/gallery.jpg)
 
 **Live demo: [https://notes.68-233-96-25.sslip.io/guest](https://notes.68-233-96-25.sslip.io/guest?k=sh48YXkAWVfNIDpfO9vBSVqjnc4HoXIt)**: a read-only gallery of three openly licensed MIT OpenCourseWare lectures, processed once with the real pipeline (see [Live demo](#live-demo)).
 
@@ -30,10 +30,10 @@ The same three took 2 min 17 s, 1 min 9 s and 1 min 3 s on 2026-10-06, so expect
 `small` is ~1.9× slower here for ~1 point lower WER; the demo uses `base` (`WHISPER_MODEL` selects it). Both write spoken course numbers as integers ("804" for 8.04, "1806" for 18.06), which a Whisper `initial_prompt` did not fix: with a prompt, `base` got *worse* (WER 7.4% → 11.7% here, 10.1% → 13.0% on 8.04, and 3–4× fewer, coarser segments). Course numbers are fixed with whole-word transcript corrections instead (`cli.py --correct 804=8.04`, per lecture in [`demo/prompts.json`](demo/prompts.json)).
 
 <table><tr>
-<td><img src="docs/screenshots/cornell-notes.jpg" alt="Cornell sheet: cues with ▶ timestamps on the left, notes on the right, lecture video in the sidebar"></td>
-<td><img src="docs/screenshots/quiz.jpg" alt="Quiz: a multiple-choice question answered, with the right option marked"></td>
+<td><img src="docs/screenshots/cornell-notes.jpg" alt="Cornell sheet: questions with timestamps on the left, notes on the right, the lecture's timeline above and its video beside"></td>
+<td><img src="docs/screenshots/quiz.jpg" alt="Quiz: a multiple-choice question answered and marked"></td>
 </tr><tr>
-<td><img src="docs/screenshots/recall-mode.jpg" alt="Recall mode: notes hidden until you answer the cue and tap to reveal"></td>
+<td><img src="docs/screenshots/recall-mode.jpg" alt="Recall mode: notes covered until you answer the question and uncover them"></td>
 <td align="center"><img src="docs/screenshots/mobile-gallery.jpg" alt="The demo gallery at phone width" width="260"></td>
 </tr></table>
 
@@ -63,7 +63,7 @@ The same three took 2 min 17 s, 1 min 9 s and 1 min 3 s on 2026-10-06, so expect
 
 ## Features
 
-- **Cornell sheet** with a contents rail and **recall mode** (notes hidden until you tap — the Cornell self-test step).
+- **Cornell sheet** with a timeline of the lecture (a tick for every question, at the moment it was taught) and **recall mode** (notes covered until you uncover them, the Cornell self-test step).
 - **Jump to the moment**: each cue has a `▶ 12:05` chip that seeks the embedded YouTube video, or the stored audio for uploads.
 - **Transcript tab** with search and clickable timestamps.
 - **Ask the lecture**: questions answered only from the transcript, with links to the supporting moments.

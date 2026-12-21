@@ -1,113 +1,104 @@
 import { useEffect, useRef, useState } from "react";
 import { ask, errorMessage } from "../lib/api";
 import { formatClock } from "../lib/format";
-import { ArrowRight } from "./Icons.jsx";
+import { scrollBehavior } from "../lib/motion";
+import { PlayMark } from "./Icons.jsx";
 
-export default function AskPanel({ jobId, notes, messages, setMessages, canSeek, onSeek }) {
+let lastId = 0; // counted across lectures, so a late reply can't match a question asked about another one
+
+/**
+ * Same sheet as the notes: your question on the left of the line, the answer on the right.
+ * `chat` is a list of {id, question, answer}; an exchange without an answer is still being looked up, even if this tab was closed meanwhile.
+ */
+export default function AskPanel({ jobId, notes, chat, setChat, canSeek, onSeek }) {
   const [input, setInput] = useState("");
-  const [busy, setBusy] = useState(false);
   const endRef = useRef(null);
+  const busy = chat.some((x) => !x.answer);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }, [messages.length, busy]);
+    if (chat.length) endRef.current?.scrollIntoView({ behavior: scrollBehavior(), block: "nearest" });
+  }, [chat.length, busy]);
 
-  const suggestions = [
-    "What are the three most important ideas for an exam?",
-    notes.cornell_notes[0] ? `Explain "${notes.cornell_notes[0].cue.replace(/\?$/, "")}" more simply` : null,
-    "Give me a real-world example of the main concept",
-  ].filter(Boolean);
+  const firstCue = notes.cornell_notes[0]?.cue.replace(/\?$/, "");
+  const suggestions = ["Which ideas are most likely to be examined?", firstCue && `Explain this more simply: ${firstCue}`].filter(Boolean);
 
   const send = async (text) => {
     const question = text.trim();
     if (!question || busy) return;
-    const history = messages.map(({ role, content }) => ({ role, content }));
-    setMessages((m) => [...m, { role: "user", content: question }]);
+    // The API takes at most 20 turns of 4,000 characters. Failed questions are left out: their "answer" is only an error message.
+    const history = chat
+      .filter((x) => !x.answer.error)
+      .slice(-10)
+      .flatMap((x) => [{ role: "user", content: x.question }, { role: "assistant", content: x.answer.content.slice(0, 4000) }]);
+    const id = ++lastId;
+    const reply = (answer) => setChat((c) => c.map((x) => (x.id === id ? { ...x, answer } : x)));
+    setChat((c) => [...c, { id, question }]);
     setInput("");
-    setBusy(true);
     try {
       const res = await ask(jobId, question, history);
-      setMessages((m) => [...m, { role: "assistant", content: res.answer, timestamps: res.timestamps }]);
+      reply({ content: res.answer, timestamps: res.timestamps });
     } catch (e) {
-      setMessages((m) => [...m, { role: "assistant", content: errorMessage(e), error: true }]);
-    } finally {
-      setBusy(false);
+      reply({ content: errorMessage(e), error: true });
     }
   };
 
   return (
-    <div className="card-shadow flex min-h-[520px] flex-col overflow-hidden rounded-xl border border-ink/10 bg-card">
-      <div className="flex-1 space-y-5 px-5 py-6 sm:px-8">
-        {messages.length === 0 && (
-          <div>
-            <p className="font-display text-2xl leading-snug">Ask this lecture anything.</p>
-            <p className="mt-1 text-sm text-ink-2">Answers come only from what was said, with links to the moments that back them up.</p>
-            <div className="mt-5 flex flex-wrap gap-2">
-              {suggestions.map((s) => (
-                <button key={s} onClick={() => send(s)} className="rounded-full border border-rule bg-paper/50 px-3.5 py-1.5 text-left text-sm text-ink-2 transition hover:border-ink-3 hover:text-ink">
-                  {s}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {messages.map((m, i) =>
-          m.role === "user" ? (
-            <div key={i} className="flex justify-end">
-              <p className="max-w-[85%] rounded-2xl rounded-br-md bg-ink px-4 py-2.5 text-[15px] text-paper">{m.content}</p>
-            </div>
-          ) : (
-            <div key={i} className="max-w-[92%]">
-              <div className={`whitespace-pre-line rounded-2xl rounded-bl-md border px-4 py-3 text-[15px] leading-relaxed ${m.error ? "border-margin/30 bg-danger-soft text-margin" : "border-rule bg-paper/40 text-ink"}`}>
-                {m.content}
+    <div className="pb-16 md:pb-0">
+      {chat.map(({ id, question, answer }) => (
+        <div key={id} className="cornell arrive">
+          <h3 className="cue pb-1 pt-7 font-text text-[1.22rem] font-bold leading-[1.28] md:pb-7">{question}</h3>
+          <div className="note pb-7 pt-1 md:pt-7" aria-live="polite">
+            {answer ? (
+              <>
+                <p className={`arrive max-w-[62ch] whitespace-pre-line font-text text-[1.16rem] leading-[1.6] ${answer.error ? "text-pen" : ""}`}>{answer.content}</p>
+                {answer.timestamps?.length > 0 && (
+                  <p className="mt-2 flex flex-wrap items-center gap-x-5 text-[15px] font-semibold tabular-nums">
+                    {answer.timestamps.map((t) =>
+                      canSeek ? (
+                        <button key={t} onClick={() => onSeek(t)} aria-label={`Play from ${formatClock(t)}`} className="inline-flex min-h-8 items-center gap-2 hover:underline hover:underline-offset-4">
+                          <PlayMark className="h-2.5" /> {formatClock(t)}
+                        </button>
+                      ) : (
+                        <span key={t}>{formatClock(t)}</span>
+                      )
+                    )}
+                  </p>
+                )}
+              </>
+            ) : (
+              <div className="mt-2 h-1.5 max-w-60 overflow-hidden bg-line" role="status" aria-label="Looking through the transcript">
+                <div className="travel h-full bg-ink" />
               </div>
-              {m.timestamps?.length > 0 && (
-                <div className="mt-2 flex flex-wrap items-center gap-1.5 pl-1">
-                  <span className="font-mono text-[10px] uppercase tracking-[0.16em] text-ink-3">From</span>
-                  {m.timestamps.map((t) =>
-                    canSeek ? (
-                      <button key={t} onClick={() => onSeek(t)} className="rounded-full bg-blue-soft px-2.5 py-0.5 font-mono text-xs text-blue transition hover:bg-blue hover:text-white">
-                        ▶ {formatClock(t)}
-                      </button>
-                    ) : (
-                      <span key={t} className="rounded-full bg-paper-2 px-2.5 py-0.5 font-mono text-xs text-ink-2">{formatClock(t)}</span>
-                    )
-                  )}
-                </div>
-              )}
-            </div>
-          )
-        )}
-
-        {busy && (
-          <div className="flex items-center gap-1.5 pl-1" aria-label="Thinking">
-            {[0, 1, 2].map((i) => (
-              <span key={i} className="h-2 w-2 animate-bounce rounded-full bg-ink-3" style={{ animationDelay: `${i * 120}ms` }} />
-            ))}
+            )}
           </div>
-        )}
-        <div ref={endRef} />
-      </div>
+        </div>
+      ))}
 
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          send(input);
-        }}
-        className="flex gap-2 border-t border-rule bg-paper/40 p-3 sm:px-6"
-      >
-        <input
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          maxLength={1000}
-          placeholder="e.g. What's the difference between an IPO and a direct listing?"
-          className="min-w-0 flex-1 rounded-xl border border-rule bg-card px-4 py-3 text-[15px] outline-none transition focus:border-blue focus:ring-4 focus:ring-blue/10"
-        />
-        <button type="submit" disabled={busy || !input.trim()} className="flex items-center gap-1.5 rounded-xl bg-ink px-4 font-medium text-paper transition hover:bg-blue disabled:opacity-40">
-          Ask <ArrowRight className="h-4 w-4" />
-        </button>
-      </form>
+      <div className="cornell">
+        <div className="cue pt-7 text-[15px] leading-snug text-ink-2">Answers use only what was said in this lecture.</div>
+        <div className="note pb-12 pt-4 md:pt-7">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              send(input);
+            }}
+            className="flex max-w-[640px]"
+          >
+            <input value={input} onChange={(e) => setInput(e.target.value)} maxLength={1000} placeholder="Ask about this lecture" aria-label="Your question" className="field min-w-0 flex-1 border-r-0" />
+            <button type="submit" disabled={busy || !input.trim()} className="btn">Ask</button>
+          </form>
+          {!chat.length && (
+            <ul className="mt-4 space-y-1">
+              {suggestions.map((s) => (
+                <li key={s}>
+                  <button onClick={() => send(s)} className="link min-h-8 text-left">{s}</button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div ref={endRef} />
+        </div>
+      </div>
     </div>
   );
 }

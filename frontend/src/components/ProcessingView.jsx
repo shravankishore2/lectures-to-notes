@@ -1,167 +1,133 @@
-import { useEffect, useRef, useState } from "react";
-import { formatElapsed, jobTitle, parseServerDate, sourceLabel } from "../lib/format";
-import { CheckIcon, XIcon } from "./Icons.jsx";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { formatElapsed, jobTitle, parseServerDate } from "../lib/format";
+import { TickMark, XIcon } from "./Icons.jsx";
 
-const FILE_STEPS = [
-  { key: "queued", label: "Received", detail: "Your recording is saved and waiting for the worker." },
-  { key: "transcribing", label: "Transcribing", detail: "Whisper is turning speech into timestamped text." },
-  { key: "processing", label: "Writing notes", detail: "Drafting cue questions, notes, a summary and a quiz." },
-  { key: "done", label: "Ready", detail: "Opening your notes…" },
+const REST = [
+  { key: "transcribing", label: "Transcribe the speech" },
+  { key: "processing", label: "Write the notes and quiz" },
 ];
-const LINK_STEPS = [
-  { key: "queued", label: "Queued", detail: "Waiting for the worker." },
-  { key: "downloading", label: "Fetching audio", detail: "Downloading just the audio track from the link." },
-  ...FILE_STEPS.slice(1),
-];
+const FILE_STEPS = [{ key: "queued", label: "Wait for a free slot" }, ...REST];
+const LINK_STEPS = [FILE_STEPS[0], { key: "downloading", label: "Download the audio" }, ...REST];
 
-const TIPS = [
-  "Cornell tip: after reading a cue, cover the notes and say the answer out loud before checking.",
-  "Reviewing within 24 hours is when notes pay off the most — the forgetting curve is steepest early.",
-  "Rewrite the summary in your own words. If you can't, that's the part to rewatch.",
-  "Short on time? Do the quiz first, then read only the cues you got wrong.",
-];
+const toSeconds = (clock) => clock.split(":").reduce((total, part) => total * 60 + Number(part), 0);
 
-function Waveform({ active }) {
-  return (
-    <div className="flex h-16 items-center justify-between gap-[3px]" aria-hidden="true">
-      {Array.from({ length: 72 }, (_, i) => (
-        <span
-          key={i}
-          className={`w-[3px] shrink-0 rounded-full ${active ? "wave-bar bg-blue/70" : "bg-ink/15"}`}
-          style={{ height: `${20 + ((i * 37) % 44)}px`, animationDelay: `${(i % 11) * -0.1}s` }}
-        />
-      ))}
-    </div>
-  );
+/** The worker reports progress as text ("Transcribing 10:00 / 1:16:03", "(2/5 parts)", "Downloading 43%"). */
+export function stageFraction(stage) {
+  const pair = /(\d+(?::\d\d)+) \/ (\d+(?::\d\d)+)/.exec(stage || "");
+  if (pair) return toSeconds(pair[1]) / (toSeconds(pair[2]) || 1);
+  const parts = /\((\d+)\/(\d+) parts\)/.exec(stage || "");
+  if (parts) return Number(parts[1]) / (Number(parts[2]) || 1);
+  const percent = /(\d+)%/.exec(stage || "");
+  return percent ? Number(percent[1]) / 100 : null;
 }
 
 export default function ProcessingView({ job, onReset, onCancel }) {
   const steps = job.source_url ? LINK_STEPS : FILE_STEPS;
   const cancelled = job.status === "cancelled";
   const failed = job.status === "error" || cancelled;
-  const stopping = !failed && job.cancel_requested;
+  const finished = job.status === "done"; // the notes are still on their way
+  const running = !failed && !finished;
+  const stopping = running && job.cancel_requested;
   const [cancelBusy, setCancelBusy] = useState(false);
-  const current = Math.max(0, steps.findIndex((s) => s.key === job.status));
+  const lastStep = useRef(0);
+  const found = steps.findIndex((s) => s.key === job.status);
+  if (found >= 0) lastStep.current = found;
+  const current = lastStep.current;
+  const fraction = stageFraction(job.stage);
 
   const mountedAt = useRef(Date.now());
   const [now, setNow] = useState(Date.now());
-  const [tip, setTip] = useState(0);
   useEffect(() => {
-    if (failed) return;
+    if (!running) return;
     const t = setInterval(() => setNow(Date.now()), 1000);
-    const k = setInterval(() => setTip((x) => (x + 1) % TIPS.length), 9000);
-    return () => {
-      clearInterval(t);
-      clearInterval(k);
-    };
-  }, [failed]);
+    return () => clearInterval(t);
+  }, [running]);
   const started = parseServerDate(job.created_at)?.getTime() ?? mountedAt.current;
+  const clock = formatElapsed(now - started);
+
+  // A job that finishes while you watch keeps the height its progress had, so the title and the library stay put until the notes open.
+  const sheet = useRef(null);
+  const heights = useRef([]);
+  useLayoutEffect(() => {
+    if (!finished) heights.current = [...sheet.current.children].map((el) => el.getBoundingClientRect().height);
+  });
+  const hold = (i) => (finished ? { minHeight: heights.current[i] } : undefined);
 
   return (
-    <section className="mx-auto max-w-5xl px-5 py-14 sm:px-8 sm:py-20">
-      <div className="rise grid gap-10 lg:grid-cols-[1fr_320px]">
-        <div>
-          <p className="font-mono text-xs uppercase tracking-[0.16em] text-ink-3">
-            {job.source_url ? sourceLabel(job.source_url) || "Link" : "Upload"} · {failed ? "stopped" : `elapsed ${formatElapsed(now - started)}`}
-          </p>
-          <h1 className="mt-3 font-display text-4xl leading-tight tracking-tight sm:text-5xl">
-            {cancelled ? (
-              "Cancelled."
-            ) : failed ? (
-              "That one didn't work."
-            ) : (
-              <>
-                Working on <span className="italic">your notes</span>
-              </>
-            )}
-          </h1>
-          <p className="mt-3 truncate text-ink-2" title={job.filename}>{jobTitle(job)}</p>
-
-          {cancelled ? (
-            <div className="mt-8 rounded-xl border border-rule bg-card p-5">
-              <p className="text-ink-2">Nothing was kept — the recording and any partial work have been deleted.</p>
-              <button onClick={onReset} className="mt-4 rounded-lg bg-ink px-4 py-2 text-sm font-medium text-paper transition hover:bg-blue">
-                Start another lecture
-              </button>
-            </div>
-          ) : failed ? (
-            <div className="mt-8 rounded-xl border border-margin/25 border-l-4 border-l-margin bg-danger-soft/60 p-5">
-              <p className="font-medium">What went wrong</p>
-              <p className="mt-1 break-words font-mono text-sm text-ink-2">{job.error || "Unknown error"}</p>
-              <p className="mt-3 text-sm text-ink-2">
-                {job.source_url
-                  ? "Check the link opens without signing in, or download the file and upload it instead."
-                  : "Try another file, or a shorter clip to check things are working."}
-              </p>
-              <button onClick={onReset} className="mt-4 rounded-lg bg-ink px-4 py-2 text-sm font-medium text-paper transition hover:bg-blue">
-                Try another lecture
-              </button>
-            </div>
-          ) : (
-            <div className="mt-8 rounded-2xl border border-rule bg-card p-6">
-              <Waveform active={job.status === "transcribing" || job.status === "downloading"} />
-              <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-                <p className="flex items-center gap-2 text-sm text-ink-2">
-                  <span className={`h-1.5 w-1.5 animate-pulse rounded-full ${stopping ? "bg-margin" : "bg-blue"}`} />
-                  {stopping ? "Stopping at the next checkpoint…" : job.stage || steps[current]?.detail}
-                </p>
-                {!stopping && (
-                  <button
-                    onClick={async () => {
-                      setCancelBusy(true);
-                      await onCancel(job);
-                      setCancelBusy(false);
-                    }}
-                    disabled={cancelBusy}
-                    className="rounded-lg border border-rule px-3 py-1.5 text-sm text-ink-2 transition hover:border-margin/50 hover:bg-danger-soft hover:text-margin disabled:opacity-50"
-                  >
-                    Cancel
-                  </button>
-                )}
-              </div>
-            </div>
+    <section className="wrap">
+      <div ref={sheet} className="cornell">
+        <div className="cue pb-2 pt-8 md:pb-14 md:pt-14" style={hold(0)}>
+          {running && (
+            // From an hour up the time has more digits than the cue column has room for at full size.
+            <p className={`course-no tabular-nums ${clock.length > 5 ? "md:text-[length:calc(var(--cue)/3.6)]" : ""}`} role="timer" aria-label="Time so far">{clock}</p>
           )}
         </div>
+        <div className="note pb-14 md:pt-12" style={hold(1)}>
+          <h1 className="max-w-[24ch] break-words font-text text-[2rem] font-semibold leading-[1.08] tracking-[-0.01em] sm:text-[2.8rem]">
+            {cancelled ? "Cancelled" : failed ? "That didn't work" : jobTitle(job)}
+          </h1>
 
-        <ol className="relative space-y-0 lg:pt-8">
-          {steps.map((s, i) => {
-            const state = failed ? (i < current ? "done" : i === current ? "failed" : "todo") : job.status === "done" || i < current ? "done" : i === current ? "active" : "todo";
-            return (
-              <li key={s.key} className="relative flex gap-4 pb-7 last:pb-0">
-                {i < steps.length - 1 && (
-                  <span className={`absolute left-[13px] top-8 h-[calc(100%-2rem)] w-px ${state === "done" ? "bg-sage/50" : "bg-rule"}`} />
-                )}
-                <span
-                  className={`relative z-10 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border font-mono text-[11px] transition ${
-                    state === "done"
-                      ? "border-sage bg-sage text-white"
-                      : state === "active"
-                        ? "border-blue bg-card text-blue ring-4 ring-blue/10"
-                        : state === "failed"
-                          ? cancelled
-                            ? "border-ink-3 bg-ink-3 text-white"
-                            : "border-margin bg-margin text-white"
-                          : "border-rule bg-card text-ink-3"
-                  }`}
+          {failed ? (
+            <div className="mt-5 max-w-[62ch]">
+              {cancelled ? (
+                <p className="font-text text-[1.16rem] leading-[1.6]">The recording and any partial work have been deleted.</p>
+              ) : (
+                <>
+                  <p role="alert" className="break-words border-l-4 border-pen bg-sheet px-4 py-3">{job.error || "Unknown error"}</p>
+                  <p className="mt-4 font-text text-[1.16rem] leading-[1.6]">
+                    {job.source_url ? "Check that the link opens without signing in, or download the file and upload it here." : "Try another file, or a short clip to check that everything is working."}
+                  </p>
+                </>
+              )}
+              <button onClick={onReset} className="btn mt-6">Choose another lecture</button>
+            </div>
+          ) : finished ? (
+            <p role="status" className="arrive mt-8 py-2.5 text-[1.1rem]">Opening your notes</p>
+          ) : (
+            <>
+              <ol className="mt-8 max-w-[560px]">
+                {steps.map((s, i) => {
+                  const active = i === current;
+                  return (
+                    <li key={s.key} className={`py-2.5 ${active ? "" : i < current ? "" : "text-ink-2"}`} aria-current={active ? "step" : undefined}>
+                      <p className={`flex items-center gap-3 text-[1.1rem] ${active ? "font-semibold" : ""}`}>
+                        <span className="flex w-5 justify-center">{i < current ? <TickMark className="h-5 w-5" /> : <span className={`h-2 w-2 ${active ? "bg-ink" : "bg-ink/35"}`} />}</span>
+                        {s.label}
+                      </p>
+                      {active && (
+                        <div className="pl-8 pt-3">
+                          <div className="h-2.5 overflow-hidden bg-sheet" role="progressbar" aria-label={s.label} aria-valuenow={fraction == null ? undefined : Math.round(fraction * 100)}>
+                            {fraction == null ? (
+                              <div className="travel h-full bg-ink" />
+                            ) : (
+                              <div className="h-full origin-left bg-ink transition-transform duration-500 ease-out" style={{ transform: `scaleX(${fraction})` }} />
+                            )}
+                          </div>
+                          <p className="mt-2 min-h-6 text-[15px] tabular-nums text-ink-2">{stopping ? "Stopping after this part" : job.stage}</p>
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ol>
+              {!stopping && (
+                <button
+                  onClick={async () => {
+                    setCancelBusy(true);
+                    await onCancel(job);
+                    setCancelBusy(false);
+                  }}
+                  disabled={cancelBusy}
+                  className="btn btn-quiet mt-6"
                 >
-                  {state === "done" ? <CheckIcon className="h-3.5 w-3.5" /> : state === "failed" ? <XIcon className="h-3.5 w-3.5" /> : i + 1}
-                </span>
-                <div className="pt-0.5">
-                  <p className={`font-medium ${state === "todo" ? "text-ink-3" : "text-ink"}`}>{s.label}</p>
-                  {state === "active" && <p className="mt-0.5 text-sm text-ink-2">{s.detail}</p>}
-                </div>
-              </li>
-            );
-          })}
-        </ol>
-      </div>
-
-      {!failed && (
-        <div className="mt-12 flex items-start gap-4 border-t border-rule pt-6">
-          <span className="font-hand text-2xl leading-none text-margin">while you wait —</span>
-          <p key={tip} className="rise max-w-xl text-sm leading-relaxed text-ink-2">{TIPS[tip]}</p>
+                  <XIcon className="h-4 w-4" /> Cancel
+                </button>
+              )}
+              <p className="mt-6 text-[15px] text-ink-2">You can close this tab. The lecture will be in your library when it's done.</p>
+            </>
+          )}
         </div>
-      )}
+      </div>
     </section>
   );
 }

@@ -1,14 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
 import { errorMessage, getTranscript } from "../lib/api";
 import { formatClock } from "../lib/format";
+import { PlayMark } from "./Icons.jsx";
 
 function highlight(text, q) {
   if (!q) return text;
   const parts = text.split(new RegExp(`(${q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})`, "gi"));
-  return parts.map((p, i) => (i % 2 ? <mark key={i} className="hl bg-transparent text-ink">{p}</mark> : p));
+  return parts.map((p, i) => (i % 2 ? <mark key={i}>{p}</mark> : p));
 }
 
-export default function TranscriptPanel({ jobId, canSeek, onSeek }) {
+/** `underLine`: the lecture line is pinned above, so the search box has to stop below it. */
+export default function TranscriptPanel({ jobId, canSeek, onSeek, time, underLine }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [query, setQuery] = useState("");
@@ -22,46 +24,38 @@ export default function TranscriptPanel({ jobId, canSeek, onSeek }) {
     if (!data) return [];
     return q ? data.segments.filter((s) => s.text.toLowerCase().includes(q.toLowerCase())) : data.segments;
   }, [data, q]);
+  const now = time == null || !data ? null : data.segments.findLast((s) => s.start <= time);
 
   return (
-    <div className="card-shadow rounded-xl border border-ink/10 bg-card">
-      <div className="sticky top-16 z-10 flex flex-wrap items-center gap-3 rounded-t-xl border-b border-rule bg-card/95 px-5 py-3 backdrop-blur sm:px-8">
-        <input
-          type="search"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search the transcript…"
-          className="min-w-0 flex-1 rounded-lg border border-rule bg-paper/40 px-3.5 py-2 text-sm outline-none transition focus:border-blue focus:bg-card focus:ring-4 focus:ring-blue/10"
-        />
-        {data && (
-          <span className="font-mono text-xs text-ink-3">
-            {q ? `${rows.length} match${rows.length === 1 ? "" : "es"}` : `${data.segments.length} lines · ${formatClock(data.duration)}`}
-          </span>
-        )}
+    <div>
+      <div className={`cornell sticky z-10 bg-sheet ${underLine ? "top-[86px]" : "top-0"}`}>
+        <p className="cue hidden self-center text-[15px] text-ink-2 md:block" aria-live="polite">
+          {data && (q ? `${rows.length} ${rows.length === 1 ? "line" : "lines"} found` : `${data.segments.length} lines`)}
+        </p>
+        <div className="note py-4">
+          <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search what was said" aria-label="Search the transcript" className="field" />
+        </div>
       </div>
 
       {error ? (
-        <p className="p-8 text-sm text-margin">{error}</p>
-      ) : !data ? (
-        <div className="space-y-3 p-8">
-          {[80, 95, 70, 88].map((w, i) => (
-            <div key={i} className="h-4 animate-pulse rounded bg-paper-2" style={{ width: `${w}%` }} />
-          ))}
-        </div>
-      ) : rows.length === 0 ? (
-        <p className="p-8 font-hand text-2xl text-ink-3">Nothing matches “{q}”.</p>
+        <div className="cornell"><div className="cue hidden md:block" /><p className="note pb-16 pt-4 text-pen">{error}</p></div>
+      ) : data && !rows.length ? (
+        <div className="cornell"><div className="cue hidden md:block" /><p className="note pb-16 pt-4">“{q}” wasn't said in this lecture, or Whisper heard it differently.</p></div>
       ) : (
-        <ol className="divide-y divide-rule/60">
+        <ol className="pb-16 md:pb-0">
+          {!data && <li className="cornell"><div className="cue hidden md:block" /><p className="note min-h-[50vh] pt-4 text-ink-3">Loading the transcript</p></li>}
           {rows.map((s, i) => (
-            <li key={`${s.start}-${i}`} className="grid grid-cols-[64px_1fr] gap-3 px-5 py-2.5 sm:px-8">
-              {canSeek ? (
-                <button onClick={() => onSeek(s.start)} className="self-start pt-0.5 text-left font-mono text-xs text-blue hover:underline">
-                  {formatClock(s.start)}
-                </button>
-              ) : (
-                <span className="pt-0.5 font-mono text-xs text-ink-3">{formatClock(s.start)}</span>
-              )}
-              <p className="text-[15px] leading-relaxed text-ink-2">{highlight(s.text, q)}</p>
+            <li key={`${s.start}-${i}`} className={`cornell ${canSeek ? "max-md:grid-cols-[80px_minmax(0,1fr)]" : "max-md:grid-cols-[64px_minmax(0,1fr)]"}`}>
+              <div className="cue md:text-right">
+                {canSeek ? (
+                  <button onClick={() => onSeek(s.start)} aria-label={`Play from ${formatClock(s.start)}`} className="inline-flex min-h-8 items-center gap-2 text-[15px] font-semibold tabular-nums hover:underline hover:underline-offset-4">
+                    <PlayMark className="h-2.5" /> {formatClock(s.start)}
+                  </button>
+                ) : (
+                  <span className="text-[15px] tabular-nums text-ink-3">{formatClock(s.start)}</span>
+                )}
+              </div>
+              <p className="note now py-0.5 font-text text-[1.12rem] leading-[1.6]" data-now={now === s}>{highlight(s.text, q)}</p>
             </li>
           ))}
         </ol>

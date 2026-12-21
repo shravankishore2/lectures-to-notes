@@ -1,55 +1,66 @@
 import { useState } from "react";
 import { formatDay, formatTime, jobTitle, sourceLabel } from "../lib/format";
-import { FileAudioIcon, PlayIcon, TrashIcon } from "./Icons.jsx";
+import { reducedMotion } from "../lib/motion";
 
 const STATUS = {
-  done: { label: "Ready", cls: "bg-sage-soft text-sage" },
-  error: { label: "Failed", cls: "bg-danger-soft text-margin" },
-  cancelled: { label: "Cancelled", cls: "bg-paper-2 text-ink-3" },
-  queued: { label: "Queued", cls: "bg-paper-2 text-ink-2" },
-  downloading: { label: "Fetching", cls: "bg-blue-soft text-blue" },
-  transcribing: { label: "Transcribing", cls: "bg-blue-soft text-blue" },
-  processing: { label: "Writing", cls: "bg-blue-soft text-blue" },
+  error: "Failed",
+  cancelled: "Cancelled",
+  queued: "Waiting to start",
+  downloading: "Downloading",
+  transcribing: "Transcribing",
+  processing: "Writing notes",
 };
 
 function Row({ job, active, onOpen, onDelete }) {
   const [confirming, setConfirming] = useState(false);
-  const st = STATUS[job.status] || STATUS.queued;
+  const [leaving, setLeaving] = useState(false);
   const src = sourceLabel(job.source_url);
   const inFlight = !["done", "error", "cancelled"].includes(job.status);
+  const status = STATUS[job.status];
+  const title = jobTitle(job);
+
+  // Not on the second half of a double click: after "Delete for good" that lands on the next row, which has just moved up.
+  const open = (e) => e.detail < 2 && onOpen(job);
+
+  // onDelete takes a deleted lecture out of the list, so only a row that couldn't be deleted is still here to open up again.
+  const remove = () => {
+    if (leaving) return;
+    setLeaving(true);
+    setTimeout(() => Promise.resolve(onDelete(job)).finally(() => setLeaving(false)), reducedMotion() ? 0 : 220);
+  };
 
   return (
-    <li className={`group grid grid-cols-[1fr_auto] items-center gap-4 px-5 py-4 transition sm:grid-cols-[88px_1fr_auto] ${active ? "bg-highlight/25" : "hover:bg-paper/60"}`}>
-      <div className="hidden font-mono text-xs leading-tight text-ink-3 sm:block">
-        <div className="text-ink-2">{formatDay(job.created_at)}</div>
-        <div>{formatTime(job.created_at)}</div>
-      </div>
-      <button onClick={() => onOpen(job)} className="min-w-0 text-left">
-        <p className="truncate font-display text-[17px] leading-snug group-hover:underline group-hover:decoration-rule group-hover:underline-offset-4">{jobTitle(job)}</p>
-        <p className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-ink-3">
-          {src ? <PlayIcon className="h-3.5 w-3.5 shrink-0" /> : <FileAudioIcon className="h-3.5 w-3.5 shrink-0" />}
-          <span className="truncate">{src ? `${src} · ${job.topic ? job.filename : job.source_url}` : job.filename}</span>
-        </p>
-      </button>
-      <div className="flex items-center gap-2">
-        <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-mono text-[11px] ${st.cls}`}>
-          {inFlight && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-current" />}
-          {st.label}
-        </span>
-        {confirming ? (
-          <span className="flex items-center gap-1 text-xs">
-            <button onClick={() => onDelete(job)} className="rounded-md bg-margin px-2 py-1 font-medium text-white hover:bg-margin/90">{inFlight ? "Stop & delete" : "Delete"}</button>
-            <button onClick={() => setConfirming(false)} className="rounded-md px-2 py-1 text-ink-2 hover:bg-paper-2">Keep</button>
-          </span>
-        ) : (
-          <button
-            onClick={() => setConfirming(true)}
-            className="rounded-md p-1.5 text-ink-3 opacity-60 transition hover:bg-paper-2 hover:text-margin group-hover:opacity-100"
-            aria-label={`Delete ${jobTitle(job)}`}
-          >
-            <TrashIcon className="h-4 w-4" />
-          </button>
-        )}
+    <li className="opens row-collapse" data-leaving={leaving}>
+      <div>
+        {/* Catches clicks anywhere on the row, except while it is asking about deletion. */}
+        {!confirming && <button onClick={open} className="absolute inset-0" tabIndex={-1} aria-hidden="true" />}
+        <div className="cornell" aria-current={active || undefined}>
+          <p className="cue pt-4 text-[15px] text-ink-2 md:py-5">
+            {formatDay(job.created_at)}, {formatTime(job.created_at)}
+          </p>
+          <div className={`note flex flex-wrap items-start justify-between gap-x-6 gap-y-2 pb-4 pt-0.5 md:py-4 ${active ? "md:shadow-[inset_5px_0_0_var(--color-ink)]" : ""}`}>
+            <div className="min-w-0 flex-1 basis-64">
+              <h3 className="break-words font-text text-[1.35rem] font-semibold leading-tight">{title}</h3>
+              <p className="mt-1 truncate text-[15px] text-ink-2">
+                {status && <span className={`font-semibold ${job.status === "error" ? "text-pen" : "text-ink"}`}>{status}. </span>}
+                {src ? (job.topic ? `${src}, ${job.filename}` : job.source_url) : job.filename}
+              </p>
+            </div>
+            <div className="relative flex min-h-9 items-center gap-5 text-[15px]">
+              {confirming ? (
+                <>
+                  <button onClick={remove} className="font-semibold text-pen underline underline-offset-4" autoFocus>{inFlight ? "Stop and delete" : "Delete for good"}</button>
+                  <button onClick={() => setConfirming(false)} className="link">Keep</button>
+                </>
+              ) : (
+                <>
+                  <button onClick={open} className="btn btn-quiet min-h-10" aria-label={`Open ${title}`}>Open</button>
+                  <button onClick={() => setConfirming(true)} className="link min-h-10 text-ink-2 hover:text-ink" aria-label={`Delete ${title}`}>Delete</button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
       </div>
     </li>
   );
@@ -57,23 +68,19 @@ function Row({ job, active, onOpen, onDelete }) {
 
 export default function Library({ jobs, activeId, onOpen, onDelete }) {
   return (
-    <section id="library" className="mx-auto max-w-6xl scroll-mt-20 px-5 py-16 sm:px-8 print:hidden">
-      <div className="mb-6 flex items-baseline justify-between">
-        <h2 className="font-display text-3xl tracking-tight">Your library</h2>
-        <span className="font-mono text-xs text-ink-3">{jobs.length} {jobs.length === 1 ? "lecture" : "lectures"}</span>
-      </div>
-      {jobs.length ? (
-        <ul className="divide-y divide-rule overflow-hidden rounded-2xl border border-rule bg-card">
+    <section id="library" className="scroll-mt-4 border-y-[1.5px] border-ink bg-sheet print:hidden">
+      <div className="wrap">
+        <div className="cornell">
+          <h2 className="cue pb-2 pt-7 font-text text-[1.3rem] font-bold md:pb-5">Your lectures</h2>
+          <p className="note pb-3 md:pb-5 md:pt-8">{jobs.length ? "" : "None yet. The first one you add will be listed here."}</p>
+        </div>
+        <ul className="md:pb-0">
           {jobs.map((j) => (
             <Row key={j.job_id} job={j} active={j.job_id === activeId} onOpen={onOpen} onDelete={onDelete} />
           ))}
         </ul>
-      ) : (
-        <div className="rounded-2xl border border-dashed border-rule px-6 py-12 text-center">
-          <p className="font-hand text-3xl text-ink-3">Nothing on the shelf yet.</p>
-          <p className="mt-1 text-sm text-ink-3">Your first lecture will show up here.</p>
-        </div>
-      )}
+        <div className="cornell h-6"><div className="cue hidden md:block" /><div className="note hidden md:block" /></div>
+      </div>
     </section>
   );
 }

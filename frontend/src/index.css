@@ -1,87 +1,208 @@
 @import "tailwindcss";
 
+/* Every page is a Cornell sheet: one vertical line, questions left of it, answers right of it.
+   Cover blue is the paper of an exam blue book; white is the page inside.
+   Content (titles, cues, notes) is set in STIX Two, interface text in Archivo. */
 @theme {
-  --font-display: "Fraunces", Georgia, serif;
-  --font-sans: "Instrument Sans", system-ui, sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
-  --font-hand: "Caveat", cursive;
+  --font-sans: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --font-text: "STIX Two Text", "Times New Roman", serif;
 
-  --color-paper: #f4eee2;
-  --color-paper-2: #ebe3d2;
-  --color-card: #fffdf7;
-  --color-ink: #1c1a16;
-  --color-ink-2: #4a453c;
-  --color-ink-3: #857d6f;
-  --color-rule: #ddd3c1;
-  --color-margin: #d2475a;
-  --color-blue: #2346a0;
-  --color-blue-soft: #e3e9f7;
-  --color-highlight: #ffe36e;
-  --color-sage: #2f7a53;
-  --color-sage-soft: #e2f0e6;
-  --color-danger-soft: #fbe5e7;
+  --color-cover: #a6c4e8;
+  --color-cover-2: #c9dcf2;
+  --color-sheet: #ffffff;
+  --color-ink: #111b33;
+  --color-ink-2: #37435e;
+  --color-ink-3: #5a6680;
+  --color-line: #d5deea;
+  --color-pen: #b8230f;
+  --color-ok: #14643c;
+  --color-marker: #ffe04d;
+
+  --ease-out: cubic-bezier(0.2, 0.7, 0.2, 1);
 }
 
-:root { color-scheme: light; }
+:root {
+  color-scheme: light;
+  --cue: clamp(190px, 25vw, 310px);
+}
 
 body {
-  @apply bg-paper font-sans text-ink antialiased;
-  font-feature-settings: "ss01";
+  @apply bg-cover font-sans text-ink antialiased;
+}
+::selection { background: var(--color-marker); color: var(--color-ink); }
+@layer base {
+  :focus-visible { outline: 2.5px solid var(--color-ink); outline-offset: 3px; }
+  button { cursor: pointer; }
+  button:disabled { cursor: default; }
 }
 
-/* Subtle paper grain over the whole page. */
-body::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
-  opacity: 0.35;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.35 0 0 0 0 0.3 0 0 0 0 0.2 0 0 0 0.09 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-}
-#root { position: relative; z-index: 1; }
+/* In the components layer so Tailwind utilities on an element still win. */
+@layer components {
+/* ---------------------------------------------------------------- sheet layout */
 
-/* Highlighter stroke behind text. */
-.hl {
-  background: linear-gradient(104deg, transparent 0.5%, var(--color-highlight) 2%, var(--color-highlight) 97%, transparent 99%);
-  background-size: 100% 42%;
-  background-position: 0 88%;
-  background-repeat: no-repeat;
-  padding: 0 0.12em;
-  -webkit-box-decoration-break: clone;
-  box-decoration-break: clone;
+.wrap { width: 100%; max-width: 1320px; margin-inline: auto; padding-inline: 20px; }
+.cornell { display: grid; grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 768px) {
+  .wrap { padding-inline: 36px; }
+  .cornell { grid-template-columns: var(--cue) minmax(0, 1fr); }
+  .cornell > .cue { padding-right: 28px; }
+  .cornell > .note { border-left: 1.5px solid var(--color-ink); padding-left: 32px; }
 }
 
-/* Ruled notebook lines; line-height of the content should be 1.75rem (leading-7). */
-.ruled {
-  background-image: linear-gradient(to bottom, transparent calc(1.75rem - 1px), var(--color-rule) calc(1.75rem - 1px));
-  background-size: 100% 1.75rem;
+/* Course numbers: the way MIT students name a course, so they carry the page. */
+.course-no {
+  font-stretch: 68%;
+  font-weight: 750;
+  line-height: 0.8;
+  letter-spacing: -0.02em;
+  font-size: clamp(4.5rem, 10.2vw, 8.6rem);
 }
 
-.hatch {
-  background-color: var(--color-paper-2);
-  background-image: repeating-linear-gradient(-45deg, transparent 0 7px, rgba(28, 26, 22, 0.05) 7px 8px);
+/* ---------------------------------------------------------------- controls */
+
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem;
+  min-height: 46px; padding: 0 1.15rem;
+  background: var(--color-ink); color: #fff;
+  font-weight: 600; white-space: nowrap;
+  border: 1.5px solid var(--color-ink);
+  transition: background-color 140ms, color 140ms, transform 90ms;
 }
+.btn:hover:not(:disabled) { background: #263759; }
+.btn:active:not(:disabled) { transform: translateY(1px); }
+.btn:disabled { opacity: 0.45; }
+.btn-quiet { background: transparent; color: var(--color-ink); }
+.btn-quiet:hover:not(:disabled) { background: var(--color-ink); color: #fff; }
 
-.card-shadow {
-  box-shadow: 0 1px 0 rgba(28, 26, 22, 0.06), 0 24px 48px -28px rgba(28, 26, 22, 0.35);
+/* A row that opens something. The whole band lights up, edge to edge, and its button answers too. */
+.opens { position: relative; clip-path: inset(0 -100vmax); transition: background-color 140ms, box-shadow 140ms; }
+@media (hover: hover) {
+  .opens:hover { background: var(--color-cover-2); box-shadow: 0 0 0 100vmax var(--color-cover-2); }
+  .opens:hover .btn:not(.btn-quiet) { background: #263759; }
+  .opens:hover .btn-quiet { background: var(--color-ink); color: #fff; }
 }
+.opens:active { background: var(--color-cover-2); box-shadow: 0 0 0 100vmax var(--color-cover-2); }
 
-@keyframes wave { 0%, 100% { transform: scaleY(0.25); } 50% { transform: scaleY(1); } }
-.wave-bar { transform-origin: center; animation: wave 1.1s ease-in-out infinite; }
+.link { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.2em; }
+.link:hover { text-decoration-thickness: 2px; }
 
-@keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-.rise { animation: rise 0.5s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+.field {
+  width: 100%; min-height: 48px; padding: 0 0.9rem;
+  background: #fff; border: 1.5px solid var(--color-ink);
+  font-size: 1rem;
+}
+.field::placeholder { color: var(--color-ink-3); }
+.field:focus { outline: 2.5px solid var(--color-ink); outline-offset: 0; }
+
+/* Search matches. Yellow means "found this", nothing else. */
+mark { background: var(--color-marker); color: inherit; padding: 0 0.08em; }
+
+/* Tab underline: the leading edge moves first and the trailing edge catches up (edges set in Tabs.jsx). */
+.tab-bar { position: absolute; bottom: -1.5px; height: 4px; background: var(--color-ink); }
+
+.switch { position: relative; width: 46px; height: 26px; flex-shrink: 0; border: 1.5px solid var(--color-ink); background: #fff; transition: background-color 160ms; }
+.switch > span { position: absolute; inset: 3px auto 3px 3px; width: 17px; background: var(--color-ink); transition: transform 200ms var(--ease-out); }
+.switch[aria-checked="true"] { background: var(--color-cover); }
+.switch[aria-checked="true"] > span { transform: translateX(20px); }
+
+/* ---------------------------------------------------------------- lecture line (Timeline.jsx) */
+
+.tl { position: relative; height: 48px; touch-action: pan-y; cursor: pointer; user-select: none; -webkit-tap-highlight-color: transparent; }
+.tl-line { position: absolute; left: 0; right: 0; bottom: 10px; height: 1.5px; background: currentColor; }
+.tl-work { position: absolute; left: 0; bottom: 5px; height: 11px; background: currentColor; }
+.tl-tick {
+  position: absolute; bottom: 10px; width: 1.5px; height: 30px; margin-left: -0.75px;
+  background: currentColor; transform: scaleY(0.4); transform-origin: bottom;
+  transition: transform 130ms var(--ease-out);
+}
+.tl-tick[data-near="2"] { transform: scaleY(0.52); }
+.tl-tick[data-near="1"] { transform: scaleY(0.7); }
+.tl-tick[data-near="0"] { transform: scaleY(1); width: 3.5px; margin-left: -1.75px; }
+.tl-here { position: absolute; bottom: 3px; left: 0; width: 15px; height: 15px; margin-left: -7.5px; border-radius: 50%; background: var(--color-ink); transition: left 260ms var(--ease-out); }
+.tl-play { position: absolute; bottom: 0; top: 0; width: 2.5px; margin-left: -1.25px; background: var(--color-pen); transition: left 260ms linear; }
+
+/* First view of the gallery: time runs left to right at one speed for every lecture, so shorter ones finish first. */
+@keyframes run { from { clip-path: inset(-10px 100% -10px 0); } to { clip-path: inset(-10px -10px -10px 0); } }
+.run { animation: run 1300ms cubic-bezier(0.35, 0, 0.3, 1) 150ms both; }
+
+/* ---------------------------------------------------------------- recall covers */
+
+/* The paper slip you slide down the notes column: comes down to cover, slides off the bottom to reveal.
+   On phones the note has no side padding, so the slip starts just past the text's edge, where some letters overhang. */
+.slip {
+  position: absolute; inset: 0 -2px 0.6rem;
+  display: flex; align-items: center; justify-content: flex-start; padding-inline: 1.25rem;
+  background: var(--color-cover); font-weight: 600; text-align: left;
+  clip-path: inset(0 0 100% 0); visibility: hidden;
+  transition: clip-path 340ms var(--ease-out) var(--wait, 0ms), visibility 0s 340ms, background-color 140ms;
+}
+.slip[data-state="covered"] { clip-path: inset(0 0 0 0); visibility: visible; transition-delay: var(--wait, 0ms), 0s, 0s; }
+.slip[data-state="open"] { clip-path: inset(100% 0 0 0); }
+.slip:hover { background: var(--color-cover-2); }
+.slip:focus-visible { outline-offset: -5px; }
+@media (min-width: 768px) { .slip { inset: 0.6rem 0 0.6rem 0.75rem; } }
+
+/* The cue being taught right now in the video: the sheet's line turns to red pen beside it. Phones have no line, so it goes in the margin. */
+.now { position: relative; }
+.now::before { content: ""; position: absolute; left: -12px; top: 0; bottom: 0; width: 5px; background: var(--color-pen); transform: scaleY(0); transform-origin: top; transition: transform 300ms var(--ease-out); }
+.now[data-now="true"]::before { transform: none; }
+@media (min-width: 768px) { .now::before { left: -3px; } }
+
+/* ---------------------------------------------------------------- quiz marking */
+
+@keyframes draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+.draw path { stroke-dasharray: 1; animation: draw 300ms var(--ease-out) both; }
+
+@keyframes strike { from { background-size: 0 2px; } to { background-size: 100% 2px; } }
+.struck { background: linear-gradient(var(--color-pen), var(--color-pen)) 0 58% / 100% 2px no-repeat; animation: strike 320ms var(--ease-out) both; }
+
+@keyframes turn { from { opacity: 0; transform: translateX(22px); } }
+.turn { animation: turn 240ms var(--ease-out); }
+
+dialog.quiz { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: var(--color-cover); color: var(--color-ink); overflow-y: auto; }
+dialog.quiz[open] { animation: page-up 300ms var(--ease-out); }
+@keyframes page-up { from { transform: translateY(36px); opacity: 0; } }
+
+/* Anything that arrives because you did something (messages, errors). */
+@keyframes arrive { from { opacity: 0; transform: translateY(6px); } }
+.arrive { animation: arrive 220ms var(--ease-out); }
+
+/* Progress without a known length: a piece of the line travels along it. */
+@keyframes travel { from { transform: translateX(-100%); } to { transform: translateX(400%); } }
+.travel { width: 25%; animation: travel 1.6s cubic-bezier(0.45, 0, 0.55, 1) infinite; }
+
+/* Removing a lecture: its row closes up before the list reloads. */
+.row-collapse { display: grid; grid-template-rows: 1fr; transition: grid-template-rows 220ms var(--ease-out), opacity 160ms; }
+.row-collapse > * { overflow: hidden; min-height: 0; }
+.row-collapse[data-leaving="true"] { grid-template-rows: 0fr; opacity: 0; }
+
+} /* end components */
+
+/* ---------------------------------------------------------------- gallery <-> lecture */
+
+/* Number, title and line are the same objects on both pages, so they travel instead of being swapped. */
+::view-transition-group(*) { animation-duration: 380ms; animation-timing-function: cubic-bezier(0.3, 0, 0.15, 1); }
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: 220ms; }
+::view-transition-old(lecture-line), ::view-transition-new(lecture-line),
+::view-transition-old(lecture-title), ::view-transition-new(lecture-title),
+::view-transition-old(lecture-no), ::view-transition-new(lecture-no) { height: 100%; width: auto; }
+::view-transition-old(lecture-line), ::view-transition-new(lecture-line) { width: 100%; object-fit: fill; }
 
 @media (prefers-reduced-motion: reduce) {
-  .wave-bar, .rise { animation: none; }
+  *, *::before, *::after { animation-duration: 1ms !important; animation-delay: 0ms !important; transition-duration: 1ms !important; transition-delay: 0ms !important; }
+  .travel { animation: none; width: 100%; opacity: 0.4; }
 }
 
-/* PDF export = browser print of just the notes sheet. */
+/* ---------------------------------------------------------------- PDF export = print just the notes */
+
 @media print {
   @page { margin: 14mm; }
-  body { background: white !important; }
-  body::before { display: none; }
-  .print-sheet { box-shadow: none !important; border: none !important; max-width: none !important; transform: none !important; }
-  .print-break-inside-avoid { break-inside: avoid; }
+  :root { --cue: 32%; }
+  body { background: #fff !important; font-size: 10.5pt; }
+  .wrap { padding: 0; max-width: none; }
+  .cornell { grid-template-columns: var(--cue) minmax(0, 1fr); }
+  .cornell > .cue { padding-right: 16px; }
+  .cornell > .note { border-left: 1.5px solid var(--color-ink); padding-left: 16px; }
+  .keep { break-inside: avoid; }
+  .slip, .now::before { display: none !important; }
 }

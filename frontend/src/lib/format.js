@@ -20,9 +20,9 @@ export function formatTime(s) {
   return d ? d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : "";
 }
 
-export function formatLongDate(s) {
+export function formatShortDate(s) {
   const d = parseServerDate(s);
-  return d ? d.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" }) : "";
+  return d ? d.toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" }) : "";
 }
 
 export function formatElapsed(ms) {
@@ -66,12 +66,18 @@ export function sourceLabel(url) {
   }
 }
 
-export const pad2 = (n) => String(n).padStart(2, "0");
-
 export function formatClock(seconds) {
   const t = Math.max(0, Math.floor(seconds || 0));
   const h = Math.floor(t / 3600);
   const m = Math.floor((t % 3600) / 60);
   const s = String(t % 60).padStart(2, "0");
   return h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
+}
+
+/** "76 min", "2 min 40 s": for prose, where a clock reading would be ambiguous. */
+export function formatSpan(seconds) {
+  const s = Math.round(seconds || 0);
+  if (s < 60) return `${s} s`;
+  const m = Math.floor(s / 60);
+  return s >= 600 || s % 60 === 0 ? `${Math.round(s / 60)} min` : `${m} min ${s % 60} s`;
 }

@@ -1,223 +1,317 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { downloadExport, errorMessage } from "../lib/api";
-import { formatClock, formatLongDate, jobTitle, pad2, sourceLabel } from "../lib/format";
+import { formatClock, formatShortDate, jobTitle, sourceLabel } from "../lib/format";
+import { scrollBehavior } from "../lib/motion";
 import AskPanel from "./AskPanel.jsx";
-import { ArrowUpRight, DownloadIcon, EyeOffIcon, PrinterIcon } from "./Icons.jsx";
+import { PlayMark } from "./Icons.jsx";
+import MathText from "./MathText.jsx";
 import Player from "./Player.jsx";
+import Tabs from "./Tabs.jsx";
+import Timeline, { placeCues } from "./Timeline.jsx";
 import TranscriptPanel from "./TranscriptPanel.jsx";
 
-const TABS = [
-  ["notes", "Notes"],
-  ["transcript", "Transcript"],
-  ["ask", "Ask the lecture"],
-];
+const cueId = (i) => `cue-${i}`;
+const goToCue = (i, behavior = scrollBehavior()) => document.getElementById(cueId(i))?.scrollIntoView({ behavior, block: "start" });
 
-function Toggle({ on, onChange, label }) {
+/** How far the page still has to scroll to bring a cue under the lecture line, or as near as the page's end allows. */
+function distanceTo(i) {
+  const el = document.getElementById(cueId(i));
+  const toTop = el.getBoundingClientRect().top - parseFloat(getComputedStyle(el).scrollMarginTop);
+  return Math.abs(Math.min(toTop, document.documentElement.scrollHeight - window.innerHeight - window.scrollY));
+}
+
+/** Index of the cue that sits just under the sticky lecture line, or the one just picked until the reader scrolls. */
+function useCueInView(count, enabled, startAt) {
+  const [here, setHere] = useState(startAt ?? 0);
+  const picked = useRef(startAt == null ? null : { i: startAt, left: Infinity });
+  useEffect(() => {
+    if (!enabled) return;
+    let frame = 0;
+    const update = () => {
+      frame = 0;
+      if (picked.current) {
+        // Going to a cue only ever brings it closer, so a scroll that takes it further away is the reader's.
+        const left = distanceTo(picked.current.i);
+        if (left <= picked.current.left + 2) {
+          picked.current.left = Math.min(left, picked.current.left);
+          return;
+        }
+        picked.current = null;
+      }
+      let best = 0;
+      for (let i = 0; i < count; i++) {
+        const el = document.getElementById(cueId(i));
+        if (el && el.getBoundingClientRect().top < 190) best = i;
+        else break;
+      }
+      const atEnd = window.scrollY > 0 && window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4;
+      setHere(atEnd ? count - 1 : best);
+    };
+    const onScroll = () => (frame ||= requestAnimationFrame(update));
+    update();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
+    };
+  }, [count, enabled]);
+  const hold = (i) => {
+    picked.current = { i, left: Infinity };
+    setHere(i);
+  };
+  return [here, hold];
+}
+
+/** The lecture line, pinned while you read. Scrolls the sheet; shows where you are and where the video is. */
+function LectureLine({ notes, duration, work, time, tab, startAt, onPick, named }) {
+  const [here, hold] = useCueInView(notes.cornell_notes.length, tab === "notes", startAt);
+  const [pointed, setPointed] = useState(null);
+  const i = pointed ?? here;
+  const cue = notes.cornell_notes[i];
   return (
-    <button
-      role="switch"
-      aria-checked={on}
-      aria-label={label}
-      onClick={() => onChange(!on)}
-      className={`relative h-6 w-11 shrink-0 rounded-full transition ${on ? "bg-blue" : "bg-rule"}`}
-    >
-      <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${on ? "left-[22px]" : "left-0.5"}`} />
-    </button>
+    <div className="sticky top-0 z-30 border-b-[1.5px] border-ink bg-cover print:hidden">
+      <div className="wrap">
+        <div className="cornell">
+          <p className="cue hidden self-end pb-3 text-sm text-ink-2 md:block">
+            Cue {i + 1} of {notes.cornell_notes.length}
+          </p>
+          <div className="note pb-2 pt-1.5">
+            <Timeline
+              cues={notes.cornell_notes}
+              duration={duration}
+              work={work}
+              here={here}
+              playhead={time}
+              onPoint={setPointed}
+              onPick={(k) => {
+                hold(k);
+                onPick(k);
+              }}
+              label="Lecture timeline"
+              style={named ? { viewTransitionName: "lecture-line" } : undefined}
+            />
+            <p className="truncate text-[15px]">
+              {cue.start != null && <span className="mr-2.5 font-semibold tabular-nums">{formatClock(cue.start)}</span>}
+              <MathText>{cue.cue}</MathText>
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }
 
-export default function NotesView({ notes, job, onQuiz, onError }) {
+const CueRow = memo(function CueRow({ n, i, state, wait, now, canSeek, onSeek, onReveal }) {
+  const covered = state === "covered";
+  return (
+    <div id={cueId(i)} className="cornell keep scroll-mt-28">
+      <div className="cue pb-1 pt-7 md:pb-7">
+        <h3 className="font-text text-[1.22rem] font-bold leading-[1.28]">
+          <MathText>{n.cue}</MathText>
+        </h3>
+        {n.start != null &&
+          (canSeek ? (
+            <button
+              onClick={() => onSeek(n.start)}
+              aria-label={`Play the lecture from ${formatClock(n.start)}`}
+              className="-ml-1 mt-1 inline-flex min-h-8 items-center gap-2 px-1 text-[15px] font-semibold tabular-nums hover:underline hover:underline-offset-4 print:min-h-0 print:font-normal"
+            >
+              <PlayMark className="h-2.5 print:hidden" /> {formatClock(n.start)}
+            </button>
+          ) : (
+            <p className="mt-1.5 text-[15px] tabular-nums text-ink-3">{formatClock(n.start)}</p>
+          ))}
+      </div>
+      <div className="note now pb-7 pt-1 md:pt-7" data-now={now}>
+        <p className="max-w-[62ch] font-text text-[1.16rem] leading-[1.6]" aria-hidden={covered || undefined}>
+          <MathText>{n.note}</MathText>
+        </p>
+        <button className="slip" data-state={state} style={{ "--wait": `${wait}ms` }} tabIndex={covered ? 0 : -1} aria-hidden={!covered} onClick={() => onReveal(i)}>
+          Show the answer
+        </button>
+      </div>
+    </div>
+  );
+});
+
+/**
+ * Optional `job` extras, used by the demo: code (course number), heading, credit (node), duration, work (seconds).
+ * `startAt` opens the sheet at a cue. `askable` is false where there's no backend to answer questions.
+ */
+export default function NotesView({ notes, job, onQuiz, onError, startAt = null, named = false, askable = true, back = null }) {
   const [tab, setTab] = useState("notes");
   const [chat, setChat] = useState([]);
   const [recall, setRecall] = useState(false);
+  const [revealed, setRevealed] = useState(() => new Set());
+  const [firstCovered, setFirstCovered] = useState(0);
+  const [time, setTime] = useState(null);
+  const [playerLength, setPlayerLength] = useState(null);
   const player = useRef(null);
   const canSeek = !!(job.youtube_id || job.has_audio);
-  const seek = (t) => player.current?.seek(t);
+  const total = notes.cornell_notes.length;
+  const questions = notes.mcqs.length;
+  const duration = job.duration ?? playerLength;
 
   useEffect(() => {
     setTab("notes");
     setChat([]);
+    setTime(null);
+    setRecall(false);
+    setRevealed(new Set());
   }, [job.job_id]);
 
-  const download = (kind) => downloadExport(job.job_id, kind).catch((e) => onError?.(errorMessage(e)));
-  const [revealed, setRevealed] = useState(() => new Set());
-  const total = notes.cornell_notes.length;
+  useLayoutEffect(() => {
+    if (startAt != null) goToCue(startAt, "auto");
+  }, [job.job_id, startAt]);
 
-  const reveal = (i) => setRevealed((prev) => new Set(prev).add(i));
+  const seek = useCallback((t) => player.current?.seek(t), []);
+  const reveal = useCallback((i) => setRevealed((prev) => new Set(prev).add(i)), []);
+  const onTime = useCallback((t, length) => {
+    setTime(t);
+    if (length > 0) setPlayerLength(length);
+  }, []);
+
+  const { points, timed } = useMemo(() => placeCues(notes.cornell_notes, duration), [notes, duration]);
+  const nowCue = timed && time != null ? points.findLast((p) => p.t <= time + 0.5)?.i : null;
+
   const setRecallMode = (on) => {
-    setRecall(on);
+    // Covers come down the sheet in reading order, starting from the first row on screen.
+    const first = notes.cornell_notes.findIndex((_, i) => document.getElementById(cueId(i))?.getBoundingClientRect().bottom > 0);
+    setFirstCovered(Math.max(0, first));
     setRevealed(new Set());
+    setRecall(on);
   };
-  const scrollTo = (i) => {
+
+  const pickCue = (i) => {
+    if (tab === "notes") return goToCue(i);
     setTab("notes");
-    setTimeout(() => document.getElementById(`cue-${i}`)?.scrollIntoView({ behavior: "smooth", block: "center" }), 30);
+    requestAnimationFrame(() => requestAnimationFrame(() => goToCue(i)));
   };
+
+  const download = (kind) => downloadExport(job.job_id, kind).catch((e) => onError?.(errorMessage(e)));
   const exportPdf = () => {
     const prev = document.title;
-    const wasRecall = recall;
-    document.title = notes.topic;
-    setRecall(false);
-    setTimeout(() => {
-      window.print();
-      document.title = prev;
-      setRecall(wasRecall);
-    }, 50);
+    document.title = heading;
+    window.print();
+    document.title = prev;
   };
 
+  const heading = job.heading || notes.topic;
   const src = sourceLabel(job.source_url);
+  const subtitle = !job.heading && job.filename && jobTitle({ filename: job.filename }) !== heading ? jobTitle({ filename: job.filename }) : null;
+  const tabs = [["notes", "Notes"], ["transcript", "Transcript"], ...(askable ? [["ask", "Ask a question"]] : [])];
 
   return (
-    <div className="mx-auto grid max-w-6xl gap-8 px-5 py-10 sm:px-8 lg:grid-cols-[280px_1fr] lg:py-14">
-      <aside className="print:hidden lg:sticky lg:top-24 lg:max-h-[calc(100vh-7rem)] lg:self-start lg:overflow-y-auto lg:pr-1">
-        {canSeek && (
-          <div className="mb-4">
-            <Player ref={player} job={job} />
-          </div>
-        )}
-        <button
-          onClick={onQuiz}
-          className="group flex w-full items-center justify-between rounded-xl bg-ink px-4 py-3.5 text-left text-paper shadow-[0_2px_0_rgba(0,0,0,0.25)] transition hover:bg-blue active:translate-y-px"
-        >
-          <span>
-            <span className="block font-medium">Test yourself</span>
-            <span className="block font-mono text-[11px] text-paper/60">{notes.mcqs.length} questions</span>
-          </span>
-          <span className="font-display text-2xl italic transition group-hover:translate-x-0.5">→</span>
-        </button>
-
-        <div className="mt-4 rounded-xl border border-rule bg-card p-4">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2 font-medium">
-              <EyeOffIcon className="h-4 w-4 text-ink-2" />
-              Recall mode
-            </div>
-            <Toggle on={recall} onChange={setRecallMode} label="Recall mode" />
-          </div>
-          <p className="mt-2 text-xs leading-relaxed text-ink-3">
-            {recall ? (
-              <>
-                <span className="font-mono text-ink-2">{revealed.size}/{total}</span> revealed — answer each cue before you peek.
-              </>
+    <>
+      <header className="wrap">
+        <div className="cornell">
+          <div className="cue flex items-end justify-between gap-6 pb-5 pt-6 md:flex-col md:items-start md:pb-8 md:pt-10">
+            {job.code ? (
+              <p className="course-no" style={named ? { viewTransitionName: "lecture-no", width: "fit-content" } : undefined}>{job.code}</p>
             ) : (
-              "Hide the notes column and answer each cue from memory."
+              <p className="text-[15px] text-ink-2">{formatShortDate(job.created_at)}</p>
             )}
-          </p>
-        </div>
-
-        <nav className="mt-6 hidden lg:block" aria-label="Contents">
-          <p className="mb-2 font-mono text-[10px] uppercase tracking-[0.18em] text-ink-3">Contents</p>
-          <ol className="space-y-0.5">
-            {notes.cornell_notes.map((n, i) => (
-              <li key={i}>
-                <button onClick={() => scrollTo(i)} className="flex w-full gap-2.5 rounded-md px-2 py-1.5 text-left text-[13px] leading-snug text-ink-2 transition hover:bg-paper-2 hover:text-ink">
-                  <span className="pt-px font-mono text-[11px] text-ink-3">{pad2(i + 1)}</span>
-                  <span className="line-clamp-2">{n.cue}</span>
-                </button>
-              </li>
-            ))}
-          </ol>
-        </nav>
-
-        <div className="mt-6 border-t border-rule pt-4">
-          <p className="mb-2 font-mono text-[10px] uppercase tracking-[0.18em] text-ink-3">Export</p>
-          <div className="grid grid-cols-3 gap-2 text-sm">
-            <button onClick={() => download("markdown")} className="flex items-center justify-center gap-1.5 rounded-lg border border-rule bg-card px-2 py-2 text-ink-2 transition hover:border-ink-3 hover:text-ink">
-              <DownloadIcon className="h-4 w-4" /> MD
-            </button>
-            <button onClick={exportPdf} className="flex items-center justify-center gap-1.5 rounded-lg border border-rule bg-card px-2 py-2 text-ink-2 transition hover:border-ink-3 hover:text-ink">
-              <PrinterIcon className="h-4 w-4" /> PDF
-            </button>
-            <button onClick={() => download("anki")} title="Flashcards for Anki (File → Import)" className="flex items-center justify-center gap-1.5 rounded-lg border border-rule bg-card px-2 py-2 text-ink-2 transition hover:border-ink-3 hover:text-ink">
-              <DownloadIcon className="h-4 w-4" /> Anki
-            </button>
+            {back && <div className="print:hidden">{back}</div>}
+          </div>
+          <div className="note pb-8 md:pt-10">
+            <h1
+              className="max-w-[21ch] text-balance font-text text-[2.3rem] font-semibold leading-[1.06] tracking-[-0.012em] sm:text-[3.1rem]"
+              style={named ? { viewTransitionName: "lecture-title", width: "fit-content" } : undefined}
+            >
+              <MathText>{heading}</MathText>
+            </h1>
+            {subtitle && <p className="mt-3 max-w-[60ch] truncate text-ink-2">{subtitle}</p>}
+            {job.credit ||
+              (job.source_url && (
+                <p className="mt-3 text-[15px] print:hidden">
+                  <a href={job.source_url} target="_blank" rel="noreferrer" className="link">Open on {src}</a>
+                </p>
+              ))}
           </div>
         </div>
-      </aside>
+      </header>
 
-      <div className="min-w-0">
-      <div role="tablist" className="mb-4 flex gap-1 rounded-xl border border-rule bg-card/60 p-1 print:hidden">
-        {TABS.map(([key, label]) => (
-          <button
-            key={key}
-            role="tab"
-            aria-selected={tab === key}
-            onClick={() => setTab(key)}
-            className={`flex-1 rounded-lg px-3 py-2 text-sm font-medium transition ${tab === key ? "bg-ink text-paper shadow-sm" : "text-ink-2 hover:bg-paper-2 hover:text-ink"}`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      {total > 0 && <LectureLine key={job.job_id} notes={notes} duration={duration} work={job.work} time={time} tab={tab} startAt={startAt} onPick={pickCue} named={named} />}
 
-      {tab === "transcript" && <TranscriptPanel jobId={job.job_id} canSeek={canSeek} onSeek={seek} />}
-      {tab === "ask" && <AskPanel jobId={job.job_id} notes={notes} messages={chat} setMessages={setChat} canSeek={canSeek} onSeek={seek} />}
-
-      <article className={`print-sheet rise card-shadow overflow-hidden rounded-xl border border-ink/10 bg-card ${tab === "notes" ? "" : "hidden print:block"}`}>
-        <header className="border-b-2 border-ink px-6 pb-6 pt-7 sm:px-10">
-          <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] uppercase tracking-[0.18em] text-ink-3">
-            <span>Cornell notes</span>
-            <span>{formatLongDate(job.created_at)}</span>
-          </div>
-          <h1 className="mt-3 font-display text-3xl leading-[1.1] tracking-tight sm:text-[2.6rem]">{notes.topic}</h1>
-          <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-ink-3">
-            <span className="max-w-full truncate">{job.filename ? jobTitle({ filename: job.filename }) : ""}</span>
-            <span className="font-mono text-xs">{total} cues · {notes.mcqs.length} questions</span>
-            {job.source_url && (
-              <a href={job.source_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-blue hover:underline print:hidden">
-                Open on {src} <ArrowUpRight className="h-3.5 w-3.5" />
-              </a>
-            )}
-          </div>
-        </header>
-
-        <div className="grid grid-cols-1 sm:grid-cols-[32%_1fr]">
-          <div className="hidden border-r-2 border-margin/70 bg-paper/50 px-5 py-2.5 font-mono text-[10px] uppercase tracking-[0.18em] text-ink-3 sm:block">Cues</div>
-          <div className="hidden px-6 py-2.5 font-mono text-[10px] uppercase tracking-[0.18em] text-ink-3 sm:block">Notes</div>
-
-          {notes.cornell_notes.map((n, i) => {
-            const hidden = recall && !revealed.has(i);
-            return (
-              <div key={i} id={`cue-${i}`} className="print-break-inside-avoid contents">
-                <div className="flex gap-3 border-t border-rule bg-paper/50 px-5 py-4 sm:border-r-2 sm:border-r-margin/70">
-                  <span className="pt-1 font-mono text-[11px] text-margin/80">{pad2(i + 1)}</span>
-                  <div>
-                    <p className="font-display text-[17px] leading-snug">{n.cue}</p>
-                    {n.start != null &&
-                      (canSeek ? (
-                        <button
-                          onClick={() => seek(n.start)}
-                          title="Play from here"
-                          className="mt-2 inline-flex items-center gap-1 rounded-full bg-blue-soft px-2 py-0.5 font-mono text-[11px] text-blue transition hover:bg-blue hover:text-white print:bg-transparent print:p-0 print:text-ink-3"
-                        >
-                          <span className="print:hidden">▶</span> {formatClock(n.start)}
-                        </button>
-                      ) : (
-                        <span className="mt-2 inline-block font-mono text-[11px] text-ink-3">{formatClock(n.start)}</span>
-                      ))}
-                  </div>
+      <div className="bg-sheet">
+        <div className="wrap grid lg:grid-cols-[minmax(0,1fr)_270px] lg:gap-9 xl:grid-cols-[minmax(0,1fr)_300px]">
+          <aside className="gap-9 pb-2 pt-6 max-lg:md:grid max-lg:md:grid-cols-2 max-lg:md:pb-8 max-lg:md:pt-8 lg:sticky lg:top-[92px] lg:col-start-2 lg:row-start-1 lg:self-start lg:pb-8 lg:pt-8 print:hidden">
+            {canSeek && <div className="mb-5 max-lg:md:mb-0"><Player ref={player} job={job} onTime={onTime} /></div>}
+            <div className="space-y-5">
+            {questions > 0 && <button onClick={onQuiz} className="btn w-full">Take the quiz ({questions} {questions === 1 ? "question" : "questions"})</button>}
+            {total > 0 && (
+              <div>
+                <div className="flex items-center justify-between gap-4">
+                  <span id="recall-label" className="font-semibold">Cover the notes</span>
+                  <button role="switch" aria-checked={recall} aria-labelledby="recall-label" aria-describedby="recall-help" onClick={() => setRecallMode(!recall)} className="switch">
+                    <span />
+                  </button>
                 </div>
-                <div className="relative border-rule px-6 py-3.5 sm:border-t">
-                  <p className="ruled text-[15px] leading-7 text-ink-2" style={{ backgroundPosition: "0 0" }}>{n.note}</p>
-                  {hidden && (
-                    <button
-                      onClick={() => reveal(i)}
-                      className="hatch absolute inset-1.5 flex items-center justify-center rounded-md border border-dashed border-ink/15 text-ink-3 transition hover:text-ink print:hidden"
-                    >
-                      <span className="font-hand text-2xl">answer it first, then tap to reveal</span>
-                    </button>
-                  )}
-                </div>
+                <p id="recall-help" className="mt-1.5 text-[15px] leading-snug text-ink-2" aria-live="polite">
+                  {recall ? `${revealed.size} of ${total} uncovered.` : "Answer each question from memory, then check."}
+                </p>
               </div>
-            );
-          })}
-        </div>
+            )}
+            <p className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-[15px]">
+              <span className="font-semibold">Save as</span>
+              <button onClick={exportPdf} className="link min-h-8">PDF</button>
+              <button onClick={() => download("markdown")} className="link min-h-8">Markdown</button>
+              {total + questions > 0 && <button onClick={() => download("anki")} title="Flashcards. In Anki, choose File, then Import." className="link min-h-8">Anki cards</button>}
+            </p>
+            </div>
+          </aside>
 
-        <footer className="border-t-2 border-ink bg-paper/40 px-6 py-7 sm:px-10">
-          <p className="font-hand text-3xl leading-none text-margin">Summary</p>
-          <p className="mt-3 max-w-3xl font-display text-[17px] leading-relaxed text-ink">{notes.summary}</p>
-        </footer>
-      </article>
+          <div className="flex min-w-0 flex-col lg:col-start-1 lg:row-start-1">
+            <div className="cornell print:hidden">
+              <div className="cue hidden md:block" />
+              <div className="note pt-3">
+                <Tabs tabs={tabs} value={tab} onChange={setTab} label="Lecture views" />
+              </div>
+            </div>
+
+            {/* A PDF is always the notes, whichever tab it's saved from. */}
+            <div className="print:hidden">
+              {tab === "transcript" && <TranscriptPanel jobId={job.job_id} canSeek={canSeek} onSeek={seek} time={time} underLine={total > 0} />}
+              {tab === "ask" && <AskPanel jobId={job.job_id} notes={notes} chat={chat} setChat={setChat} canSeek={canSeek} onSeek={seek} />}
+            </div>
+
+            <article className={tab === "notes" ? "" : "hidden print:block"}>
+              {notes.cornell_notes.map((n, i) => {
+                const state = !recall ? "off" : revealed.has(i) ? "open" : "covered";
+                return (
+                  <CueRow
+                    key={i}
+                    n={n}
+                    i={i}
+                    state={state}
+                    wait={state === "covered" ? Math.min(8, Math.max(0, i - firstCovered)) * 45 : 0}
+                    now={nowCue === i}
+                    canSeek={canSeek}
+                    onSeek={seek}
+                    onReveal={reveal}
+                  />
+                );
+              })}
+              {!total && (
+                <div className="cornell">
+                  <div className="cue hidden md:block" />
+                  <p className="note pb-16 pt-6">No notes could be made from this recording. The transcript shows what Whisper heard.</p>
+                </div>
+              )}
+              {notes.summary && (
+                <section className="keep border-t-[1.5px] border-ink pb-16 pt-7">
+                  <h2 className="font-semibold">Summary</h2>
+                  <p className="mt-2 max-w-[68ch] font-text text-[1.3rem] leading-[1.5]"><MathText>{notes.summary}</MathText></p>
+                </section>
+              )}
+            </article>
+
+            {(tab !== "notes" || !notes.summary) && <div className="cornell flex-1 print:hidden"><div className="cue hidden md:block" /><div className="note" /></div>}
+          </div>
+        </div>
       </div>
-    </div>
+    </>
   );
 }

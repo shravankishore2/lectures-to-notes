@@ -1,113 +1,146 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import MathText from "../components/MathText.jsx";
 import Nav from "../components/Nav.jsx";
 import NotesView from "../components/NotesView.jsx";
+import QA from "../components/QA.jsx";
 import QuizModal from "../components/QuizModal.jsx";
-import { ArrowRight, ArrowUpRight, UploadIcon } from "../components/Icons.jsx";
-import { formatClock } from "../lib/format";
+import Timeline from "../components/Timeline.jsx";
+import { formatClock, formatSpan } from "../lib/format";
+import { scrollBehavior, withTransition } from "../lib/motion";
 import { LECTURES } from "./lectures.js";
 
 const REPO_URL = "https://github.com/shravankishore2/lectures-to-notes";
+const LONGEST = Math.max(...LECTURES.map((l) => l.data.transcript.duration));
 
 const slugFromHash = () => new URLSearchParams(window.location.hash.slice(1)).get("lecture");
-// replaceState keeps the ?k= guest key in the URL; only the fragment changes.
-const setHash = (slug) => window.history.replaceState(null, "", slug ? `#lecture=${slug}` : window.location.pathname + window.location.search);
+const hrefFor = (slug) => (slug ? `#lecture=${slug}` : window.location.pathname + window.location.search); // keeps the ?k= guest key
+const isPlainClick = (e) => !(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button);
 
-const minutes = (s) => `${Math.round(s / 60)} min`;
+let lineHasRun = false; // the lines draw themselves once per visit, not on every return to the gallery
 
-function Credit({ lecture, className = "" }) {
+const External = ({ href, children, rel = "" }) => (
+  <a href={href} target="_blank" rel={`noreferrer ${rel}`.trim()} className="link relative">{children}</a>
+);
+
+/** Attribution each lecture's licence asks for: who, what, where from, which licence. */
+function Attribution({ lecture }) {
   return (
-    <p className={`text-xs leading-relaxed text-ink-3 ${className}`}>
-      {lecture.instructor}, <span className="italic">{lecture.course}</span>.{" "}
-      <a href={lecture.ocw_url} target="_blank" rel="noreferrer" className="text-blue hover:underline">
-        MIT OpenCourseWare
-      </a>
-      , licensed{" "}
-      <a href={lecture.licence.url} target="_blank" rel="noreferrer license" className="text-blue hover:underline">
-        {lecture.licence.name}
-      </a>
-      . Changes: transcribed by Whisper and condensed by Gemini into notes, a summary and a quiz, which may contain errors. The derived notes are
-      shared under the same licence; not endorsed by MIT or the instructor.
-    </p>
+    <>
+      {lecture.instructor}, {lecture.course}. From <External href={lecture.ocw_url}>MIT OpenCourseWare</External>,{" "}
+      <External href={lecture.licence.url} rel="license">{lecture.licence.name}</External>.
+    </>
   );
 }
 
-function LectureCard({ lecture, onOpen }) {
+function LectureRow({ lecture, onOpen, named, run }) {
   const { notes, transcript, processing } = lecture.data;
+  // Stays on the last cue pointed at, so the question is still there when you move to it, tab to it or tap it.
+  const [shown, setShown] = useState(lecture.preview);
+  const cue = notes.cornell_notes[shown];
+  const open = (i) => (e) => {
+    if (e && !isPlainClick(e)) return;
+    e?.preventDefault();
+    onOpen(lecture.slug, i);
+  };
+  const openButton = (className) => (
+    <a href={hrefFor(lecture.slug)} onClick={open(null)} className={`btn relative ${className}`} aria-label={`Open the notes for ${lecture.title}`}>Open the notes</a>
+  );
+
   return (
-    <li className="card-shadow flex flex-col rounded-xl border border-ink/10 bg-card">
-      <button onClick={onOpen} className="group flex flex-1 flex-col p-6 text-left">
-        <div className="flex items-center justify-between gap-3 font-mono text-[10px] uppercase tracking-[0.16em] text-ink-3">
-          <span>{lecture.course.split(",")[0]}</span>
-          <span>{formatClock(transcript.duration)}</span>
+    <li className="opens cornell">
+      {/* Catches clicks anywhere on the row; the controls after it sit on top. Keyboard users get the button. */}
+      <a href={hrefFor(lecture.slug)} onClick={open(null)} className="absolute inset-0" tabIndex={-1} aria-hidden="true" />
+      <div className="cue pb-3 pt-9 md:pb-12">
+        <p className="course-no" style={named ? { viewTransitionName: "lecture-no", width: "fit-content" } : undefined}>{lecture.code}</p>
+        {openButton("mt-7 hidden md:inline-flex")}
+      </div>
+      <div className="note pb-10 md:pb-12 md:pt-8">
+        <h2 className="font-text text-[1.9rem] font-semibold leading-[1.08] tracking-[-0.01em] sm:text-[2.5rem]" style={named ? { viewTransitionName: "lecture-title", width: "fit-content" } : undefined}>
+          {lecture.title}
+        </h2>
+        <p className="mt-2 text-[15px] text-ink-2"><Attribution lecture={lecture} /></p>
+
+        <div className={run ? "run mt-4" : "mt-4"}>
+          <Timeline
+            cues={notes.cornell_notes}
+            duration={transcript.duration}
+            scale={LONGEST}
+            work={processing?.seconds}
+            shown={shown}
+            onPoint={(i) => i != null && setShown(i)}
+            onPick={(i) => onOpen(lecture.slug, i)}
+            tapOnlyPoints
+            label={`Cues in ${lecture.title}, by time`}
+            style={named ? { viewTransitionName: "lecture-line" } : undefined}
+          />
         </div>
-        <h3 className="mt-4 font-display text-[1.45rem] leading-snug tracking-tight">{notes.topic}</h3>
-        <p className="mt-1 text-sm text-ink-2">
-          {lecture.title} · {lecture.instructor}
+        <p className="mt-1.5 min-h-[3.2rem] max-w-[62ch] font-text text-[1.2rem] leading-[1.35] sm:min-h-0">
+          {/* inline-block: otherwise a click between two lines of the question misses it and opens the lecture at the top. */}
+          <a href={hrefFor(lecture.slug)} onClick={open(shown)} className="group relative inline-block">
+            <span className="mr-2.5 font-sans text-[1rem] font-semibold tabular-nums">{formatClock(cue.start)}</span>
+            <span className="underline decoration-1 underline-offset-4 group-hover:decoration-2"><MathText>{cue.cue}</MathText></span>
+          </a>
         </p>
-        <p className="mt-4 line-clamp-3 text-[15px] leading-relaxed text-ink-2">{notes.summary}</p>
-        <div className="mt-auto flex items-center justify-between gap-3 pt-5">
-          <span className="font-mono text-xs text-ink-3">
-            {notes.cornell_notes.length} cues · {notes.mcqs.length} questions
-            {processing && ` · processed in ${minutes(processing.seconds)}`}
-          </span>
-          <span className="flex items-center gap-1 text-sm font-medium text-blue transition group-hover:translate-x-0.5">
-            Open <ArrowRight className="h-4 w-4" />
-          </span>
-        </div>
-      </button>
-      <Credit lecture={lecture} className="border-t border-rule px-6 py-4" />
+        <p className="mt-4 text-[15px] text-ink-2">
+          {formatSpan(transcript.duration)} of lecture{processing && <>, processed in {formatSpan(processing.seconds)}</>}. {notes.cornell_notes.length} cues and {notes.mcqs.length} quiz questions.
+        </p>
+        {openButton("mt-5 w-full sm:w-auto md:hidden")}
+      </div>
     </li>
   );
 }
 
-function Gallery({ onOpen }) {
+function Gallery({ onOpen, lastSlug }) {
+  const [run, setRun] = useState(!lineHasRun);
+  useEffect(() => {
+    lineHasRun = true;
+    const t = setTimeout(() => setRun(false), 1600);
+    return () => clearTimeout(t);
+  }, []);
+
   return (
     <>
-      <section className="mx-auto max-w-6xl px-5 pb-14 pt-10 sm:px-8 lg:pt-14">
-        <div className="rise max-w-3xl">
-          <p className="mb-5 inline-flex items-center gap-2 rounded-full border border-rule bg-card/70 px-3 py-1 font-mono text-[11px] uppercase tracking-[0.16em] text-ink-2">
-            <span className="h-1.5 w-1.5 rounded-full bg-margin" />
-            Live demo · read-only
-          </p>
-          <h1 className="font-display text-[2.5rem] font-[420] leading-[1.04] tracking-[-0.02em] sm:text-[3.4rem]">
-            Three real lectures, <span className="italic font-[360]"><span className="hl">turned into study sheets.</span></span>
-          </h1>
-          <p className="mt-5 max-w-2xl text-[17px] leading-relaxed text-ink-2">
-            Each recording went through the real pipeline once: Whisper transcribed it on a laptop CPU and Gemini wrote the Cornell notes, summary and
-            quiz. Open one to read the notes, click a cue's timestamp to jump the video to that moment, try recall mode, or take the quiz.
-          </p>
+      <section className="wrap">
+        <div className="cornell">
+          <div className="cue hidden md:block" />
+          <div className="note pb-8 pt-8 md:pb-12 md:pt-14">
+            <h1 className="max-w-[27ch] text-balance font-text text-[2.6rem] font-semibold leading-[1.03] tracking-[-0.015em] sm:text-[4rem]">Three MIT lectures, written up as Cornell notes</h1>
+            <div className="mt-6 grid gap-x-10 gap-y-3 font-text text-[1.22rem] leading-[1.5] lg:grid-cols-2 [&>p]:max-w-[58ch]">
+              <p>Each recording went through the app once on a laptop. Whisper transcribed it, then Gemini wrote the questions, notes, summary and quiz.</p>
+              <p>The lines are drawn to scale. Every tick is a question from that moment of the lecture: pick one to read it. The thick part at the start is the processing time.</p>
+            </div>
+          </div>
         </div>
-
-        <ol className="mt-10 grid gap-6 md:grid-cols-3">
+        <ol>
           {LECTURES.map((l) => (
-            <LectureCard key={l.slug} lecture={l} onOpen={() => onOpen(l.slug)} />
+            <LectureRow key={l.slug} lecture={l} onOpen={onOpen} named={l.slug === lastSlug} run={run} />
           ))}
         </ol>
       </section>
 
-      <section id="how" className="scroll-mt-20 border-y border-rule bg-card/50">
-        <div className="mx-auto grid max-w-6xl gap-8 px-5 py-14 sm:px-8 md:grid-cols-[1fr_1.1fr]">
-          <div className="rounded-xl border border-dashed border-ink/20 bg-paper/50 p-6">
-            <div className="flex items-center gap-2 font-medium text-ink-2">
-              <UploadIcon className="h-5 w-5" /> Uploading is off in this demo
-            </div>
-            <p className="mt-2 text-[15px] leading-relaxed text-ink-2">
-              Transcription runs Whisper on your own CPU and the notes use your own Gemini key, so the app is meant to run on your machine. This
-              server is too small to transcribe for strangers, and open uploads would spend one person's API quota. For the same reason the{" "}
-              <span className="italic">Ask the lecture</span> chat is switched off here.
+      <section id="how" className="bg-sheet">
+        <div className="wrap">
+          <QA q="How was each sheet made?">
+            <p>
+              ffmpeg takes the audio out of the video and Whisper transcribes it in 10-minute pieces, with timestamps. Gemini reads the transcript in overlapping parts and writes cue questions, notes and quiz questions for each. The
+              parts are joined into one sheet, and every cue keeps the time it was taught.
             </p>
-            <a href={REPO_URL} target="_blank" rel="noreferrer" className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-ink px-4 py-2 text-sm font-medium text-paper transition hover:bg-blue">
-              Run it locally <ArrowUpRight className="h-4 w-4" />
-            </a>
-          </div>
-          <div>
-            <h2 className="font-display text-3xl tracking-tight">How a recording becomes a study sheet</h2>
-            <ol className="mt-4 space-y-3 text-[15px] leading-relaxed text-ink-2">
-              <li><span className="font-mono text-xs text-margin">01</span> ffmpeg pulls out the audio; Whisper transcribes it in 10-minute pieces, with timestamps.</li>
-              <li><span className="font-mono text-xs text-margin">02</span> The transcript is split into overlapping parts; Gemini turns each into cue questions, notes and quiz questions as validated JSON.</li>
-              <li><span className="font-mono text-xs text-margin">03</span> The parts are stitched into one Cornell sheet. Every cue keeps the time it was taught, so it can seek the video.</li>
-            </ol>
-          </div>
+          </QA>
+          <QA q="Can I use my own lecture?">
+            <p>Not on this page. The server is too small to run Whisper for visitors, and open uploads would use up my Gemini quota.</p>
+            <p>
+              The full app runs on your own computer, where it also takes YouTube links and answers questions about the lecture. <External href={REPO_URL}>Instructions are on GitHub</External>.
+            </p>
+          </QA>
+          <QA q="Are the notes right?">
+            <p>Check before you rely on them. Compared with MIT's own captions, Whisper got 7% of words wrong in 6.006 and 10% in 8.04, and Gemini can misread a point too. The time beside each cue plays that moment of the video.</p>
+          </QA>
+          <QA q="Whose lectures are these?">
+            <p>
+              They belong to their instructors and MIT OpenCourseWare, shared under CC BY-NC-SA 4.0. I changed them by transcribing them with Whisper and condensing them with Gemini. The notes are shared under the same licence, and
+              neither MIT nor the instructors endorse them.
+            </p>
+          </QA>
         </div>
       </section>
     </>
@@ -115,25 +148,41 @@ function Gallery({ onOpen }) {
 }
 
 export default function DemoApp() {
-  const [slug, setSlug] = useState(slugFromHash);
+  const [view, setView] = useState(() => ({ slug: slugFromHash(), cue: null }));
+  const [lastSlug, setLastSlug] = useState(view.slug); // the row that shares its number, title and line with the open lecture
   const [quizOpen, setQuizOpen] = useState(false);
-  const lecture = LECTURES.find((l) => l.slug === slug) || null;
+  const galleryScroll = useRef(0);
+  const lecture = LECTURES.find((l) => l.slug === view.slug) || null;
 
-  const open = (next) => {
-    setSlug(next);
-    setQuizOpen(false);
-    setHash(next);
-    window.scrollTo({ top: 0 });
+  const show = (slug, cue = null) => {
+    if (!lecture && slug) galleryScroll.current = window.scrollY;
+    const change = () => {
+      setQuizOpen(false);
+      setView({ slug, cue });
+    };
+    if (slug) setLastSlug(slug);
+    // Let the chosen row take its transition names before the browser photographs the page.
+    requestAnimationFrame(() =>
+      withTransition(() => {
+        change();
+        if (cue == null) requestAnimationFrame(() => window.scrollTo({ top: slug ? 0 : galleryScroll.current, behavior: "instant" }));
+      })
+    );
+  };
+
+  const open = (slug, cue) => {
+    show(slug, cue);
+    window.history.pushState(null, "", hrefFor(slug));
   };
 
   useEffect(() => {
-    const onHash = () => setSlug(slugFromHash());
-    window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
-  }, []);
+    const onPop = () => show(slugFromHash());
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [lecture]);
 
   useEffect(() => {
-    document.title = lecture ? `${lecture.data.notes.topic} · Lecture to Notes demo` : "Lecture to Notes · demo";
+    document.title = lecture ? `${lecture.code} ${lecture.title}: Cornell notes` : "Lecture to Notes: three MIT lectures as Cornell notes";
   }, [lecture]);
 
   // NotesView expects an API job; the demo's "job" points at the official YouTube upload for playback.
@@ -141,39 +190,75 @@ export default function DemoApp() {
     job_id: lecture.slug,
     youtube_id: lecture.youtube_id,
     source_url: lecture.ocw_url,
-    filename: `${lecture.course} — ${lecture.title}`,
-    created_at: lecture.data.processing?.date,
+    code: lecture.code,
+    heading: lecture.title,
+    duration: lecture.data.transcript.duration,
+    work: lecture.data.processing?.seconds,
+    credit: (
+      <p className="mt-4 max-w-[76ch] text-[15px] leading-normal text-ink-2">
+        <Attribution lecture={lecture} /> Transcribed by Whisper and condensed by Gemini, so there may be mistakes. These notes carry the same licence and aren't endorsed by MIT or the instructor.
+      </p>
+    ),
   };
 
+  const links = (
+    <>
+      <button
+        onClick={() => {
+          if (lecture) open(null);
+          setTimeout(() => document.getElementById("how")?.scrollIntoView({ behavior: scrollBehavior() }), lecture ? 450 : 0);
+        }}
+        className="link min-h-10"
+      >
+        How it works
+      </button>
+      <a href={REPO_URL} target="_blank" rel="noreferrer" className="link inline-flex min-h-10 items-center">Source code</a>
+    </>
+  );
+
   return (
-    <div className="min-h-screen">
-      <Nav onHome={() => open(null)} showNew={false} user={null} />
+    <div className="flex min-h-dvh flex-col">
+      <Nav onHome={() => (lecture ? open(null) : window.scrollTo({ top: 0 }))} user={null} links={links} />
 
       <main>
-        {!lecture && <Gallery onOpen={open} />}
-        {lecture && (
-          <>
-            <div className="mx-auto max-w-6xl px-5 pt-6 sm:px-8 print:hidden">
-              <div className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-rule bg-card/70 px-4 py-3">
-                <Credit lecture={lecture} className="max-w-4xl" />
-                <button onClick={() => open(null)} className="shrink-0 text-sm text-blue hover:underline">
-                  ← All lectures
-                </button>
-              </div>
-            </div>
-            <NotesView notes={lecture.data.notes} job={job} onQuiz={() => setQuizOpen(true)} />
-          </>
+        {lecture ? (
+          <NotesView
+            key={lecture.slug}
+            notes={lecture.data.notes}
+            job={job}
+            startAt={view.cue}
+            named
+            askable={false}
+            onQuiz={() => setQuizOpen(true)}
+            back={
+              <a
+                href={hrefFor(null)}
+                onClick={(e) => {
+                  if (!isPlainClick(e)) return;
+                  e.preventDefault();
+                  open(null);
+                }}
+                className="link inline-flex min-h-10 items-center whitespace-nowrap text-[15px] font-semibold"
+              >
+                All three lectures
+              </a>
+            }
+          />
+        ) : (
+          <Gallery onOpen={open} lastSlug={lastSlug} />
         )}
       </main>
 
-      <footer className="mx-auto max-w-6xl px-5 sm:px-8 print:hidden">
-        <div className="flex flex-wrap justify-between gap-2 border-t border-rule py-8 font-mono text-[11px] text-ink-3">
-          <a href={REPO_URL} target="_blank" rel="noreferrer" className="hover:text-ink">Lecture to Notes · source on GitHub</a>
-          <span>Lectures: MIT OpenCourseWare, CC BY-NC-SA 4.0</span>
+      <footer className="wrap flex flex-1 flex-col text-[15px] print:hidden">
+        <div className="cornell flex-1">
+          <div className="cue hidden md:block" />
+          <p className="note py-8">
+            Lectures from MIT OpenCourseWare, CC BY-NC-SA 4.0. <a href={REPO_URL} target="_blank" rel="noreferrer" className="link">Source code on GitHub</a>
+          </p>
         </div>
       </footer>
 
-      {quizOpen && lecture && <QuizModal mcqs={lecture.data.notes.mcqs} topic={lecture.data.notes.topic} onClose={() => setQuizOpen(false)} />}
+      {quizOpen && lecture && <QuizModal mcqs={lecture.data.notes.mcqs} topic={lecture.title} onClose={() => setQuizOpen(false)} />}
     </div>
   );
 }
