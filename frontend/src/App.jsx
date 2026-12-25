@@ -14,6 +14,7 @@ import {
   hasToken,
   listJobs,
   me,
+  retryJob,
   setToken,
   setUnauthorizedHandler,
   submitUrl,
@@ -182,6 +183,17 @@ export default function App() {
     }
   };
 
+  const handleRetry = async (j) => {
+    setBanner(null);
+    try {
+      const status = await retryJob(j.job_id);
+      if (opened.current === j.job_id) setJob(status);
+      refreshHistory();
+    } catch (e) {
+      setBanner(errorMessage(e));
+    }
+  };
+
   const handleDelete = async (j) => {
     try {
       await deleteJob(j.job_id);
@@ -228,7 +240,7 @@ export default function App() {
 
         {job && !showNotes && (
           <>
-            <ProcessingView job={job} onReset={reset} onCancel={handleCancel} />
+            <ProcessingView job={job} onReset={reset} onCancel={handleCancel} onRetry={handleRetry} />
             <Library jobs={history} activeId={job.job_id} onOpen={(j) => openJob(j.job_id)} onDelete={handleDelete} />
           </>
         )}

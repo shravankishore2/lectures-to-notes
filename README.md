@@ -70,6 +70,7 @@ The same three took 2 min 40 s, 1 min 38 s and 1 min 17 s on 2026-10-07, so a ru
 - **Quiz** with keyboard controls, options reshuffled every round, missed-question review and "retry the ones I missed".
 - **Exports**: Markdown, print-to-PDF, and Anki (`File → Import` picks up deck and columns automatically).
 - **Accounts**: every lecture is private to its owner. The first account created also claims any lectures made before accounts existed.
+- **Retry** without uploading again when only the note-writing failed: the transcript is kept.
 - **Cancel** a lecture at any stage; **housekeeping** deletes the original upload once transcribed and removes lectures after `RETENTION_DAYS`.
 
 ## Run locally
@@ -125,6 +126,7 @@ All routes except `/health`, `/auth/*` and `/media/*` need `Authorization: Beare
 | `POST` | `/upload-url` | `{url}` → 202 job; 400 for non-public / non-http(s) links |
 | `GET` | `/status/{id}` | `queued → [downloading →] transcribing → processing → done \| error \| cancelled`, plus `stage` text |
 | `POST` | `/jobs/{id}/cancel` | stop a queued or running lecture |
+| `POST` | `/jobs/{id}/retry` | write the notes again from the saved transcript after a failure (`can_retry` in the status); 409 if there's nothing to retry |
 | `GET` / `DELETE` | `/jobs`, `/jobs/{id}` | your library / delete (stops it first if running) |
 | `GET` | `/notes/{id}` · `/notes/{id}/markdown` · `/notes/{id}/anki` | notes JSON and exports |
 | `GET` | `/transcript/{id}` | timestamped segments |

@@ -65,6 +65,7 @@ class Job(Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     topic: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    retried_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
     def to_dict(self) -> dict:
@@ -79,6 +80,7 @@ class Job(Base):
             "has_audio": bool(self.has_audio),
             "cancel_requested": bool(self.cancel_requested),
             "created_at": iso(self.created_at),
+            "started_at": iso(self.retried_at or self.created_at),  # when this attempt began
             "updated_at": iso(self.updated_at),
         }
 

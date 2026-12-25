@@ -21,7 +21,7 @@ export function stageFraction(stage) {
   return percent ? Number(percent[1]) / 100 : null;
 }
 
-export default function ProcessingView({ job, onReset, onCancel }) {
+export default function ProcessingView({ job, onReset, onCancel, onRetry }) {
   const steps = job.source_url ? LINK_STEPS : FILE_STEPS;
   const cancelled = job.status === "cancelled";
   const failed = job.status === "error" || cancelled;
@@ -29,6 +29,7 @@ export default function ProcessingView({ job, onReset, onCancel }) {
   const running = !failed && !finished;
   const stopping = running && job.cancel_requested;
   const [cancelBusy, setCancelBusy] = useState(false);
+  const [retryBusy, setRetryBusy] = useState(false);
   const lastStep = useRef(0);
   const found = steps.findIndex((s) => s.key === job.status);
   if (found >= 0) lastStep.current = found;
@@ -42,7 +43,7 @@ export default function ProcessingView({ job, onReset, onCancel }) {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, [running]);
-  const started = parseServerDate(job.created_at)?.getTime() ?? mountedAt.current;
+  const started = parseServerDate(job.started_at ?? job.created_at)?.getTime() ?? mountedAt.current;
   const clock = formatElapsed(now - started);
 
   // A job that finishes while you watch keeps the height its progress had, so the title and the library stay put until the notes open.
@@ -75,11 +76,28 @@ export default function ProcessingView({ job, onReset, onCancel }) {
                 <>
                   <p role="alert" className="break-words border-l-4 border-pen bg-sheet px-4 py-3">{job.error || "Unknown error"}</p>
                   <p className="mt-4 font-text text-[1.16rem] leading-[1.6]">
-                    {job.source_url ? "Check that the link opens without signing in, or download the file and upload it here." : "Try another file, or a short clip to check that everything is working."}
+                    {job.can_retry
+                      ? "The transcript is saved, so the notes can be written again without the recording."
+                      : job.source_url ? "Check that the link opens without signing in, or download the file and upload it here." : "Try another file, or a short clip to check that everything is working."}
                   </p>
                 </>
               )}
-              <button onClick={onReset} className="btn mt-6">Choose another lecture</button>
+              <div className="mt-6 flex flex-wrap gap-3">
+                {job.can_retry && (
+                  <button
+                    onClick={async () => {
+                      setRetryBusy(true);
+                      await onRetry(job);
+                      setRetryBusy(false);
+                    }}
+                    disabled={retryBusy}
+                    className="btn"
+                  >
+                    Write the notes again
+                  </button>
+                )}
+                <button onClick={onReset} className={`btn ${job.can_retry ? "btn-quiet" : ""}`}>Choose another lecture</button>
+              </div>
             </div>
           ) : finished ? (
             <p role="status" className="arrive mt-8 py-2.5 text-[1.1rem]">Opening your notes</p>

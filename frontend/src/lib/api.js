@@ -95,6 +95,7 @@ export const getNotes = (jobId) => http.get(`/notes/${jobId}`).then((r) => r.dat
 export const getTranscript = (jobId) => http.get(`/transcript/${jobId}`).then((r) => r.data);
 export const listJobs = () => http.get("/jobs").then((r) => r.data);
 export const deleteJob = (jobId) => http.delete(`/jobs/${jobId}`);
+export const retryJob = (jobId) => http.post(`/jobs/${jobId}/retry`).then((r) => r.data);
 export const cancelJob = (jobId) => http.post(`/jobs/${jobId}/cancel`).then((r) => r.data);
 export const ask = (jobId, question, history) => http.post(`/ask/${jobId}`, { question, history }).then((r) => r.data);
 export const mediaUrl = (jobId) => http.get(`/media-token/${jobId}`).then((r) => `${API_URL}${r.data.url}`);

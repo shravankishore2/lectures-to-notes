@@ -88,15 +88,20 @@ _create_lock = threading.Lock()
 SERVER_LIMIT = "This server has reached its daily limit. Try again tomorrow."
 
 
+def _require_allowance(user: User) -> None:
+    """The limits on starting work, retries included. Call it holding _create_lock."""
+    _require_capacity(user)
+    auth.throttle_key(
+        f"jobs:{user.id}", config.MAX_JOBS_PER_DAY, window=86400,
+        detail=f"Daily limit of {config.MAX_JOBS_PER_DAY} lectures reached. Try again tomorrow.",
+    )
+    auth.throttle_key("jobs-total", config.MAX_JOBS_PER_DAY_TOTAL, window=86400, detail=SERVER_LIMIT)
+
+
 def _create_job(user: User, **fields) -> str:
     """Check the limits and insert as one step, so a burst of parallel requests can't all pass the check first."""
     with _create_lock:
-        _require_capacity(user)
-        auth.throttle_key(
-            f"jobs:{user.id}", config.MAX_JOBS_PER_DAY, window=86400,
-            detail=f"Daily limit of {config.MAX_JOBS_PER_DAY} lectures reached. Try again tomorrow.",
-        )
-        auth.throttle_key("jobs-total", config.MAX_JOBS_PER_DAY_TOTAL, window=86400, detail=SERVER_LIMIT)
+        _require_allowance(user)
         with get_session() as s:
             job = Job(user_id=user.id, **fields)
             s.add(job)
@@ -125,6 +130,7 @@ def _slug(text: str) -> str:
 def _job_payload(job: Job) -> dict:
     data = job.to_dict()
     data["youtube_id"] = youtube_id(job.source_url) if job.source_url else None
+    data["can_retry"] = jobs.can_retry(job)
     return data
 
 
@@ -249,6 +255,17 @@ def cancel_job(job_id: str, user: User = CurrentUser):
     if job.status in TERMINAL:
         raise HTTPException(status_code=409, detail=f"This lecture has already {'finished' if job.status == JobStatus.DONE else 'stopped'}")
     jobs.request_cancel(job_id)
+    return _job_payload(_get_job(job_id, user))
+
+
+@app.post("/jobs/{job_id}/retry", status_code=202)
+def retry_job(job_id: str, user: User = CurrentUser):
+    """Write the notes again from the saved transcript, after a failure that came later than transcription."""
+    with _create_lock:
+        if not jobs.can_retry(_get_job(job_id, user)):
+            raise HTTPException(status_code=409, detail="There's nothing to retry for this lecture")
+        _require_allowance(user)
+        jobs.requeue(job_id)
     return _job_payload(_get_job(job_id, user))
 
 
