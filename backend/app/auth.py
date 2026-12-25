@@ -41,6 +41,9 @@ def hash_password(password: str) -> str:
     return "scrypt$" + base64.b64encode(salt).decode() + "$" + base64.b64encode(dk).decode()
 
 
+DUMMY_HASH = hash_password("x" * 12)
+
+
 def verify_password(password: str, stored: str) -> bool:
     try:
         scheme, salt_b64, dk_b64 = stored.split("$")
@@ -203,7 +206,7 @@ def login(email: str, password: str) -> User:
     with get_session() as s:
         user = s.scalar(select(User).where(User.email == email))
     # Always run a hash so response time doesn't reveal whether the email exists.
-    ok = verify_password(password or "", user.password_hash if user else hash_password("x" * 12))
+    ok = verify_password(password or "", user.password_hash if user else DUMMY_HASH)
     if not user or not ok:
         raise HTTPException(status_code=401, detail="Wrong email or password")
     return user

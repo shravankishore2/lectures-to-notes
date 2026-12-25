@@ -83,6 +83,8 @@ def app_client(tmp_path, monkeypatch, sample_notes, gate):
 
     with TestClient(main_mod.app) as c:
         yield c
+        gate.set()
+        jobs._executor.shutdown(wait=True)  # a job that outlives its test loses these fakes and calls the real Gemini
 
 
 def _signup(c, email):

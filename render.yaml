@@ -3,7 +3,7 @@ services:
     name: lectures-to-notes-api
     runtime: docker
     rootDir: backend
-    plan: starter            # Whisper needs >512 MB RAM; the free plan will OOM
+    plan: standard           # 2 GB. Whisper base peaks near 900 MB; free and starter both have 512 MB
     healthCheckPath: /health
     disk:
       name: data

@@ -54,5 +54,6 @@ def answer_question(transcript: Transcript, title: str, question: str, history: 
         question=question[:MAX_QUESTION_CHARS],
     )
     raw = llm.generate_json(llm.client(), llm.model_chain(), prompt, temperature=0.2)
-    stamps = [t for t in (parse_timestamp(x) for x in raw.get("timestamps") or []) if t is not None]
+    marks = raw.get("timestamps") or []
+    stamps = [t for t in map(parse_timestamp, marks if isinstance(marks, list) else [marks]) if t is not None]
     return AskAnswer(answer=str(raw.get("answer") or "").strip() or "Sorry — I couldn't produce an answer.", timestamps=stamps[:3])

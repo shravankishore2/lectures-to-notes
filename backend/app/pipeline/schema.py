@@ -1,4 +1,6 @@
-from pydantic import BaseModel, Field, field_validator
+import math
+
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 
 class TranscriptSegment(BaseModel):
@@ -51,7 +53,7 @@ def parse_timestamp(v) -> float | None:
     if v is None or isinstance(v, bool):
         return None
     if isinstance(v, (int, float)):
-        return float(v) if v >= 0 else None
+        return float(v) if v >= 0 and math.isfinite(v) else None
     text = str(v).strip().strip("[]() ")
     if not text:
         return None
@@ -64,7 +66,7 @@ def parse_timestamp(v) -> float | None:
     seconds = 0.0
     for p in parts:
         seconds = seconds * 60 + p
-    return seconds
+    return seconds if math.isfinite(seconds) else None
 
 
 class CornellNote(BaseModel):
@@ -94,3 +96,16 @@ class ChunkOutput(BaseModel):
     summary: str
     cornell_notes: list[CornellNote]
     mcqs: list[MCQ]
+
+    @field_validator("mcqs", mode="before")
+    @classmethod
+    def _drop_unusable(cls, v):
+        """One question whose answer isn't an option mustn't cost the whole lecture."""
+        return [m for m in v if _usable(m)] if isinstance(v, list) else v
+
+
+def _usable(mcq) -> bool:
+    try:
+        return bool(MCQ.model_validate(mcq))
+    except ValidationError:
+        return False

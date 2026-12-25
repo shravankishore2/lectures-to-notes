@@ -7,8 +7,9 @@ from pathlib import Path
 
 from .schema import Transcript, TranscriptSegment, format_clock
 
-FILLERS = ["um", "uh", "er", "ah", "you know", "basically", "literally"]
-_FILLER_RE = re.compile(r"\b(?:" + "|".join(re.escape(f) for f in FILLERS) + r")\b[,]?\s*", re.IGNORECASE)
+# English hesitations only. "you know" can be the verb of the sentence, "um" is a word in German and Portuguese,
+# and ER / UM / 5 Ah mean something, so capitals and units stay.
+_FILLER_RE = re.compile(r"(?<!\d )\b(?:[Uu]m|[Uu]h|[Ee]r|[Aa]h)\b,?\s*")
 MIN_SEGMENT_SECONDS = 2.0
 PIECE_SECONDS = 600  # long recordings are transcribed 10 minutes at a time: bounded memory, progress, cancel points
 
@@ -27,12 +28,12 @@ def remove_filler(text: str) -> str:
     return " ".join(_FILLER_RE.sub("", text).split())
 
 
-def clean_segments(raw_segments: list[dict]) -> list[TranscriptSegment]:
+def clean_segments(raw_segments: list[dict], language: str | None = "en") -> list[TranscriptSegment]:
     """Strip fillers, drop empty/duplicate lines, and merge very short segments into their predecessor."""
     cleaned: list[TranscriptSegment] = []
     last_text = None
     for seg in raw_segments:
-        text = remove_filler(seg["text"])
+        text = remove_filler(seg["text"]) if language in (None, "en") else " ".join(seg["text"].split())
         if not text or text == last_text:
             continue
         last_text = text
@@ -99,6 +100,6 @@ def transcribe(
                     raw.append({"start": seg["start"] + offset, "end": seg["end"] + offset, "text": seg["text"]})
                 offset += PIECE_SECONDS
 
-    segments = clean_segments(raw)
+    segments = clean_segments(raw, language)
     duration = segments[-1].end if segments else 0.0
     return Transcript(language=language, duration=duration, segments=segments)

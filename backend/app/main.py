@@ -9,7 +9,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 
 from . import auth, config, jobs
 from .db import ACTIVE, TERMINAL, Job, JobStatus, User, get_session, init_db
@@ -176,22 +176,24 @@ async def upload(file: UploadFile, user: User = CurrentUser):
     job_id = _create_job(user, filename=filename)
 
     dest = jobs.upload_path(job_id, filename)
+    part = dest.with_suffix(".part")
     limit = config.MAX_UPLOAD_MB * 1024 * 1024
     written = 0
 
     def discard():
-        dest.unlink(missing_ok=True)
+        jobs.delete_source_files(job_id)
         with get_session() as s:
             s.delete(s.get(Job, job_id))
             s.commit()
 
     try:
-        with dest.open("wb") as f:
+        with part.open("wb") as f:
             while chunk := await file.read(UPLOAD_CHUNK):
                 written += len(chunk)
                 if written > limit:
                     raise HTTPException(status_code=413, detail=f"File exceeds {config.MAX_UPLOAD_MB} MB limit")
                 f.write(chunk)
+        part.replace(dest)  # a restart part-way through must not find something that looks like a whole recording
     except BaseException:
         discard()
         raise
@@ -253,14 +255,12 @@ def cancel_job(job_id: str, user: User = CurrentUser):
 @app.delete("/jobs/{job_id}", status_code=204)
 def delete_job(job_id: str, user: User = CurrentUser):
     job = _get_job(job_id, user)
-    running = job.status in ACTIVE
-    if running:
+    if job.status in ACTIVE:
         jobs.request_cancel(job_id)
     with get_session() as s:
-        s.delete(s.get(Job, job_id))
+        s.execute(delete(Job).where(Job.id == job_id))
         s.commit()
-    if not running:  # a running job's worker cleans up its own files once it notices the row is gone
-        jobs.delete_job_files(job_id)
+    jobs.delete_job_files(job_id)  # a job still running fails on its next file, and its worker cleans up again
 
 
 # ---------------------------------------------------------------- outputs
@@ -304,6 +304,11 @@ def transcript(job_id: str, user: User = CurrentUser):
     return _load_transcript(job_id).model_dump()
 
 
+# A waiting question holds one of the ~40 threads every other route shares, /health included.
+_ask_slots = threading.BoundedSemaphore(8)
+MODEL_BUSY = "The AI model is busy right now. Try again in a moment."
+
+
 class AskBody(BaseModel):
     question: str = Field(min_length=1, max_length=1000)
     history: list[AskTurn] = Field(default_factory=list, max_length=20)
@@ -314,12 +319,16 @@ def ask(job_id: str, body: AskBody, user: User = CurrentUser):
     auth.throttle_key(f"ask:{user.id}", limit=40)
     job = _get_job(job_id, user)
     _require_done(job)
-    auth.throttle_key("ask-total", config.MAX_QUESTIONS_PER_DAY_TOTAL, window=86400, detail=SERVER_LIMIT)
+    if not _ask_slots.acquire(blocking=False):
+        raise HTTPException(status_code=503, detail=MODEL_BUSY)
     try:
+        auth.throttle_key("ask-total", config.MAX_QUESTIONS_PER_DAY_TOTAL, window=86400, detail=SERVER_LIMIT)
         result = answer_question(_load_transcript(job_id), job.topic or job.filename, body.question, body.history)
     except LLMError as e:
         log.warning("ask failed for %s: %s", job_id, e)
-        raise HTTPException(status_code=503, detail="The AI model is busy right now. Try again in a moment.") from e
+        raise HTTPException(status_code=503, detail=MODEL_BUSY) from e
+    finally:
+        _ask_slots.release()
     return result.model_dump()
 
 

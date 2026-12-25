@@ -5,6 +5,7 @@ import ipaddress
 import logging
 import socket
 import ssl
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -81,16 +82,31 @@ def download_media(
     if is_direct_media(url):
         return _download_direct(url, dest_stem, max_mb, report)
 
+    deadline = time.monotonic() + MAX_DOWNLOAD_SECONDS
+
     def hook(d):
         if d.get("status") == "downloading":
+            # max_filesize only covers plain HTTP files; HLS/DASH arrive in fragments that yt-dlp never adds up.
+            if max_mb and (d.get("downloaded_bytes") or 0) > max_mb * 1024 * 1024:
+                raise DownloadError(f"Download exceeds the {max_mb} MB limit")
+            if time.monotonic() > deadline:
+                raise DownloadError("Download took too long")
             report(format_progress(d))
         elif d.get("status") == "finished":
             report("Download complete")
+
+    def refuse_live(info, *, incomplete=False):
+        # yt-dlp records live streams with an ffmpeg process that never calls the hook: no limit and no cancel.
+        if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming"):
+            raise DownloadError("That's a live stream. Paste the link to the recording once it has ended.")
 
     opts = {
         "format": "bestaudio/best",
         "outtmpl": f"{dest_stem}.%(ext)s",
         "noplaylist": True,
+        "playlist_items": "1",  # a playlist link means its first lecture, not a crawl of all of them
+        "match_filter": refuse_live,
+        "hls_prefer_native": True,  # keep HLS inside yt-dlp, where the hook runs
         "quiet": True,
         "no_warnings": True,
         "noprogress": True,  # we report progress via the hook; keep yt-dlp's own bar out of server logs
@@ -103,9 +119,16 @@ def download_media(
     if max_mb:
         opts["max_filesize"] = max_mb * 1024 * 1024
 
+    class PublicOnly(yt_dlp.YoutubeDL):
+        def urlopen(self, req):  # extractors can hand back any media URL, e.g. a podcast host's
+            _require_public_host(urlparse(req if isinstance(req, str) else req.url).hostname or "")
+            return super().urlopen(req)
+
     try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
+        with PublicOnly(opts) as ydl:
             info = ydl.extract_info(url, download=True)
+            if info.get("entries"):
+                info = info["entries"][0]
             path = Path(ydl.prepare_filename(info))
     except yt_dlp.utils.DownloadError as e:
         msg = _clean_ytdlp_message(str(e))
@@ -137,6 +160,9 @@ def _open_pinned(url: str) -> tuple[http.client.HTTPConnection, http.client.HTTP
     https = parsed.scheme == "https"
     port = parsed.port or (443 if https else 80)
     sock = socket.create_connection((ip, port), timeout=CONNECT_TIMEOUT)
+    # That timeout is per read, so reply headers sent one byte at a time need a hard stop as well.
+    hang_up = threading.Timer(CONNECT_TIMEOUT, lambda: sock.shutdown(socket.SHUT_RDWR))
+    hang_up.start()
     try:
         if https:
             sock = ssl.create_default_context().wrap_socket(sock, server_hostname=parsed.hostname)
@@ -152,6 +178,8 @@ def _open_pinned(url: str) -> tuple[http.client.HTTPConnection, http.client.HTTP
     except BaseException:
         sock.close()
         raise
+    finally:
+        hang_up.cancel()
 
 
 def _download_direct(url: str, dest_stem: Path, max_mb: int | None, report: Callable[[str], None]) -> tuple[Path, str]:
@@ -174,7 +202,7 @@ def _download_direct(url: str, dest_stem: Path, max_mb: int | None, report: Call
                     raise DownloadError(f"Download exceeds the {max_mb} MB limit")
                 done, last = 0, 0.0
                 with path.open("wb") as f:
-                    while chunk := res.read(256 * 1024):
+                    while chunk := res.read1(256 * 1024):  # read() would wait for all 256 KB before the deadline is checked
                         done += len(chunk)
                         if limit and done > limit:
                             raise DownloadError(f"Download exceeds the {max_mb} MB limit")

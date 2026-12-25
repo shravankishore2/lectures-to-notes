@@ -10,12 +10,14 @@ import json
 import logging
 import shutil
 import threading
+import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
 from . import config
 from .db import TERMINAL, Job, JobStatus, get_session
@@ -26,6 +28,7 @@ from .pipeline.download import is_youtube
 log = logging.getLogger(__name__)
 
 SWEEP_INTERVAL_SECONDS = 3600
+FINISH_RETRY_SECONDS = (0, 1, 5, 30)
 
 _executor: ThreadPoolExecutor | None = None
 _sweeper_stop = threading.Event()
@@ -148,23 +151,32 @@ def _progress(job_id: str):
     return report
 
 
+def _finish(job_id: str, **fields):
+    """Record how a job ended. Nobody reads the worker's future, so an error here would leave the job "running" for good."""
+    for wait in FINISH_RETRY_SECONDS:
+        time.sleep(wait)
+        try:
+            return _update(job_id, stage=None, **fields)
+        except SQLAlchemyError:  # disk full, database locked
+            log.exception("couldn't save the end of job %s", job_id)
+
+
 def _run_safely(job_id: str):
     try:
         _run(job_id)
-    except JobCancelled:
-        log.info("job %s cancelled", job_id)
-        _update(job_id, status=JobStatus.CANCELLED, stage=None)
-        delete_source_files(job_id)
     except Exception as e:  # noqa: BLE001 — any failure must land in the job row, not kill the worker
         with get_session() as s:
             job = s.get(Job, job_id)
-            cancelled = job is None or bool(job.cancel_requested)
-        if cancelled:  # e.g. yt-dlp wraps our cancel exception in its own error type
-            _update(job_id, status=JobStatus.CANCELLED, stage=None)
+            cancelled = job is None or bool(job.cancel_requested)  # yt-dlp wraps our cancel exception in its own error type
+        # Files first: on a full disk the status can't be saved until they're gone.
+        if cancelled:
+            log.info("job %s cancelled", job_id)
+            delete_job_files(job_id)
+            _finish(job_id, status=JobStatus.CANCELLED, has_audio=False)
         else:
             log.error("job %s failed: %s\n%s", job_id, e, traceback.format_exc())
-            _update(job_id, status=JobStatus.ERROR, error=f"{type(e).__name__}: {e}", stage=None)
-        delete_source_files(job_id)
+            delete_source_files(job_id)
+            _finish(job_id, status=JobStatus.ERROR, error=f"{type(e).__name__}: {e}")
     finally:
         with get_session() as s:
             if s.get(Job, job_id) is None:  # deleted while running
@@ -231,14 +243,15 @@ def sweep_expired(now: datetime | None = None) -> int:
                 removed += 1
             s.commit()
 
+    dirs, files = list(config.OUTPUTS_DIR.glob("*")), list(config.UPLOADS_DIR.glob("*"))  # before the rows, so a new upload is never an orphan
     with get_session() as s:
         status_by_id = dict(s.execute(select(Job.id, Job.status)).all())
-    for d in config.OUTPUTS_DIR.glob("*"):
+    for d in dirs:
         if d.is_dir() and d.name not in status_by_id:
             shutil.rmtree(d, ignore_errors=True)
         elif d.is_dir() and status_by_id[d.name] in TERMINAL:
             (d / "audio.wav").unlink(missing_ok=True)
-    for f in config.UPLOADS_DIR.glob("*"):
+    for f in files:
         # uploads are only needed while a job is running (also cleans up lectures from before this policy existed)
         if f.is_file() and status_by_id.get(f.name.split(".")[0]) not in (JobStatus.QUEUED, JobStatus.DOWNLOADING, JobStatus.TRANSCRIBING):
             f.unlink(missing_ok=True)

@@ -16,7 +16,7 @@ Full pipeline (`cli.py`: ffmpeg → Whisper `base` on CPU → Gemini `gemini-fla
 | MIT 6.006 Introduction to Algorithms, lecture 1 | 46 min | 1 min 38 s | 23 cues, 13 questions |
 | MIT 18.06 Linear Algebra, lecture 1 | 40 min | 1 min 17 s | 17 cues, 12 questions |
 
-The same three took 2 min 17 s, 1 min 9 s and 1 min 3 s on 2026-10-06, so expect about ±25% between runs. Most of the time is Whisper; Gemini is a few calls per lecture (one per ~2,250-word part, 3 in parallel, plus the summary). **48 backend tests** (`pytest`, ~3 s) cover the pipeline stages and the API with Whisper, ffmpeg and Gemini mocked.
+The same three took 2 min 17 s, 1 min 9 s and 1 min 3 s on 2026-10-06, so expect about ±25% between runs. Most of the time is Whisper; Gemini is a few calls per lecture (one per ~2,250-word part, 3 in parallel, plus the summary). **76 backend tests** (`pytest`, ~8 s) cover the pipeline stages and the API with Whisper, ffmpeg and Gemini mocked.
 
 ### Whisper `base` vs `small`
 
@@ -173,7 +173,7 @@ Frontend: `VITE_API_URL` (default `http://localhost:8000`).
 
 ## Deploy
 
-- **Backend → Render**: `render.yaml` defines a Docker web service with a disk at `/data`. Set `GEMINI_API_KEY`, `JWT_SECRET` and `CORS_ORIGINS` (your Vercel URL). Whisper needs more than the free tier's 512 MB RAM.
+- **Backend → Render**: `render.yaml` defines a Docker web service with a disk at `/data`. Set `GEMINI_API_KEY`, `JWT_SECRET` and `CORS_ORIGINS` (your Vercel URL). Whisper `base` peaks near 900 MB, so it needs the Standard plan (2 GB); Free and Starter both have 512 MB.
 - **Frontend → Vercel**: root directory `frontend`, env `VITE_API_URL=https://<your-render-service>.onrender.com`.
 
 ## Project layout

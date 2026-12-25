@@ -11,7 +11,7 @@ from app.pipeline.transcribe import clean_segments, remove_filler
 
 
 def test_remove_filler_strips_words_and_whitespace():
-    assert remove_filler("So, um, this is, uh, basically the idea") == "So, this is, the idea"
+    assert remove_filler("So, um, this is, uh, basically the idea") == "So, this is, basically the idea"
 
 
 def test_remove_filler_does_not_strip_inside_words():
