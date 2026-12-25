@@ -16,6 +16,7 @@ MAX_JSON_ATTEMPTS = 2
 TRANSIENT_STATUS = {429, 500, 502, 503, 504}
 PASSES = 2  # walk the whole chain this many times before giving up
 BACKOFF_SECONDS = 4
+API_VERSION = "v1beta"  # google-genai 3 defaults to v1, which doesn't have the "-latest" models
 REQUEST_TIMEOUT_MS = 120_000  # google-genai waits forever unless told otherwise
 
 _last_good: str | None = None  # the model that most recently answered; tried first next time
@@ -33,7 +34,7 @@ def client():
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
         raise LLMError("GEMINI_API_KEY is not set")
-    return genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=REQUEST_TIMEOUT_MS))
+    return genai.Client(api_key=api_key, http_options=types.HttpOptions(api_version=API_VERSION, timeout=REQUEST_TIMEOUT_MS))
 
 
 def model_chain(primary: str | None = None) -> list[str]:
@@ -55,7 +56,7 @@ def _remember(model: str):
 
 def call(cl, models: list[str], prompt: str, temperature: float = 0.3) -> str:
     """One JSON-mode generate_content call. Tries each model once per pass; backs off between passes."""
-    import httpx
+    import httpx2  # the HTTP library google-genai 3 uses; its errors aren't httpx's
     from google.genai import errors, types
 
     cfg = types.GenerateContentConfig(response_mime_type="application/json", temperature=temperature)
@@ -70,7 +71,7 @@ def call(cl, models: list[str], prompt: str, temperature: float = 0.3) -> str:
                 last = e
                 level = logging.INFO if e.code in TRANSIENT_STATUS else logging.WARNING
                 log.log(level, "%s returned %s (%s); trying next model", model, e.code, (e.message or "")[:80])
-            except httpx.HTTPError as e:  # timeout, reset, DNS: google-genai passes these through unwrapped
+            except httpx2.HTTPError as e:  # timeout, reset, DNS: google-genai passes these through unwrapped
                 last = e
                 log.warning("%s unreachable (%s); trying next model", model, type(e).__name__)
         if attempt + 1 < PASSES:
