@@ -22,7 +22,7 @@ export const LECTURES = [
   {
     slug: "alg1",
     code: "6.006",
-    preview: 12,
+    preview: 9,
     data: alg1,
     youtube_id: "ZA-tUyM_y7s",
     title: "Algorithms and Computation",
@@ -34,7 +34,7 @@ export const LECTURES = [
   {
     slug: "la1",
     code: "18.06",
-    preview: 7,
+    preview: 11,
     data: la1,
     youtube_id: "J7DzL2_Na80",
     title: "The Geometry of Linear Equations",

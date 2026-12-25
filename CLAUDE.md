@@ -77,7 +77,7 @@ npm run build                   # verifies the bundle compiles; no JS tests exis
 
 - Gemini flash models return 503 "high demand" often; the fallback chain exists for this. If every model fails, check which respond with a tiny probe before changing defaults (`gemini-2.5-*` are retired → 404).
 - Roadmap says Claude API + pydub; the implementation uses Gemini + raw ffmpeg. Follow the code.
-- Whisper `base` on Apple Silicon CPU is fast: on an M4 a 76-min lecture takes 2 min 17 s – 2 min 40 s end to end (Whisper + Gemini), ~0.03× real time; `small` took ~1.9× as long on a 46-min lecture.
+- Whisper `base` on Apple Silicon CPU is fast: on an M4 a 76-min lecture takes 2 min 12 s – 2 min 40 s end to end (Whisper + Gemini), ~0.03× real time; `small` took ~1.9× as long on a 46-min lecture.
 - Whisper writes spoken course numbers as integers ("804", "1806"). `initial_prompt` doesn't fix that and measurably hurts `base` (higher WER vs MIT captions, 3–4× fewer segments); use `cli.py --correct 804=8.04` (`demo/prompts.json`). Details in `demo/README.md`.
 - Whisper `base` peaks near 900 MB, so `render.yaml` pins Render's Standard plan (2 GB); Free and Starter have 512 MB.
 - yt-dlp needs updating often (YouTube changes break old versions): `python -m pip install -U yt-dlp` is the first thing to try when link downloads start failing.

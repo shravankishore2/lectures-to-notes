@@ -8,19 +8,19 @@ Upload a lecture recording **or paste a link** (YouTube, Vimeo, most lecture pla
 
 ## Measured
 
-Full pipeline (`cli.py`: ffmpeg → Whisper `base` on CPU → Gemini `gemini-flash-lite-latest`), Apple M4 laptop, 2026-10-07; these are the runs behind the live demo:
+Full pipeline (`cli.py`: ffmpeg → Whisper `base` on CPU → Gemini `gemini-flash-lite-latest`), Apple M4 laptop, 2026-12-25; these are the runs behind the live demo:
 
 | Lecture | Audio | Wall time | Output |
 |---|---|---|---|
-| MIT 8.04 Quantum Physics I, lecture 1 | 76 min | **2 min 40 s** | 41 cues, 28 quiz questions |
-| MIT 6.006 Introduction to Algorithms, lecture 1 | 46 min | 1 min 38 s | 23 cues, 13 questions |
-| MIT 18.06 Linear Algebra, lecture 1 | 40 min | 1 min 17 s | 17 cues, 12 questions |
+| MIT 8.04 Quantum Physics I, lecture 1 | 76 min | **2 min 12 s** | 43 cues, 28 quiz questions |
+| MIT 6.006 Introduction to Algorithms, lecture 1 | 46 min | 1 min 8 s | 19 cues, 13 questions |
+| MIT 18.06 Linear Algebra, lecture 1 | 40 min | 58 s | 17 cues, 12 questions |
 
-The same three took 2 min 17 s, 1 min 9 s and 1 min 3 s on 2026-10-06, so expect about ±25% between runs. Most of the time is Whisper; Gemini is a few calls per lecture (one per ~2,250-word part, 3 in parallel, plus the summary). **76 backend tests** (`pytest`, ~8 s) cover the pipeline stages and the API with Whisper, ffmpeg and Gemini mocked.
+The same three took 2 min 40 s, 1 min 38 s and 1 min 17 s on 2026-10-07, so a run can take up to about 45% longer than these. Most of the time is Whisper; Gemini is a few calls per lecture (one per ~2,250-word part, 3 in parallel, plus the summary). **76 backend tests** (`pytest`, ~8 s) cover the pipeline stages and the API with Whisper, ffmpeg and Gemini mocked.
 
 ### Whisper `base` vs `small`
 
-6.006 lecture 1 (46 min), same M4, end to end, transcript corrections on, no `initial_prompt`. Word error rate is against MIT's human English captions on the official YouTube upload, both sides lowercased with punctuation and filler words removed (`um`, `uh`, …, as the pipeline does).
+6.006 lecture 1 (46 min), same M4, 2026-10-07, end to end, transcript corrections on, no `initial_prompt`. Word error rate is against MIT's human English captions on the official YouTube upload, both sides lowercased with punctuation and filler words removed (`um`, `uh`, …, as the pipeline did then).
 
 | Model | Lecture length | End-to-end time | WER vs captions | Segments | Visible differences |
 |---|---|---|---|---|---|
