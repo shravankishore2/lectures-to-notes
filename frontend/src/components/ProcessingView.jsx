@@ -59,8 +59,8 @@ export default function ProcessingView({ job, onReset, onCancel, onRetry }) {
       <div ref={sheet} className="cornell">
         <div className="cue pb-2 pt-8 md:pb-14 md:pt-14" style={hold(0)}>
           {running && (
-            // From an hour up the time has more digits than the cue column has room for at full size.
-            <p className={`course-no tabular-nums ${clock.length > 5 ? "md:text-[length:calc(var(--cue)/3.6)]" : ""}`} role="timer" aria-label="Time so far">{clock}</p>
+            // From an hour up, and again from 100 hours, the time has more digits than the cue column has room for.
+            <p className={`course-no tabular-nums ${clock.length > 8 ? "md:text-[length:calc(var(--cue)/4.2)]" : clock.length > 5 ? "md:text-[length:calc(var(--cue)/3.6)]" : ""}`} role="timer" aria-label="Time so far">{clock}</p>
           )}
         </div>
         <div className="note pb-14 md:pt-12" style={hold(1)}>
